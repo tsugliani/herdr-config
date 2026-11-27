@@ -1,7 +1,7 @@
 // node --test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { level, timeLeft, ago, isStale, elapsed, meterView, modelName, windowLabel, STALE_MS, speedView } from "../mods/herdr-tsugliani-session-bar/usage.js";
+import { level, timeLeft, ago, isStale, elapsed, meterView, modelName, windowLabel, STALE_MS, speedView, totalSpeed } from "../mods/herdr-tsugliani-session-bar/usage.js";
 
 const NOW = 1_800_000_000; // seconds
 const H = 3600, D = 86400;
@@ -81,4 +81,13 @@ test("speed reads per reply, with the session average in the card", () => {
   assert.equal(v.detail, "last reply: 1,200 tokens in 19s");
   assert.equal(speedView({ last: { tps: 90, tokens: 450, ms: 5000 }, avg: null }).card, "90 tok/s");
   assert.equal(speedView({ last: { tps: 90, tokens: 450, ms: 5000 } }).detail, "last reply: 450 tokens in 5s");
+});
+
+test("totalSpeed adds up the working agents' last speeds", () => {
+  assert.equal(totalSpeed([]), null);
+  assert.equal(totalSpeed([{ name: "a", speed: { last: null } }, { name: "b" }]), null);
+  const one = totalSpeed([{ name: "a", speed: { last: { tps: 80 } } }, { name: "b", speed: null }]);
+  assert.deepEqual([one.tps, one.count, one.bar], [80, 1, "80 tok/s"]);
+  const two = totalSpeed([{ name: "a", speed: { last: { tps: 80 } } }, { name: "b", speed: { last: { tps: 120 } } }]);
+  assert.deepEqual([two.tps, two.count, two.bar, two.rows[0].name], [200, 2, "Σ 200 tok/s", "b"]);
 });

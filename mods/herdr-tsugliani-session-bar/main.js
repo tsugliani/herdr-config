@@ -11,7 +11,10 @@
 // the limits are the freshest limits.json of this computer and the machines. Resting the
 // pointer on the Claude chips opens a card with every number and reset time; a reading
 // older than 15 min is dimmed. The session's writing speed (tok/s) follows the model: an
-// estimate per reply, worked out by the script, with the session average in the card.
+// estimate per reply, worked out by the script, with the session average in the card. The
+// speed chip adds up every Claude agent working right now (here and on the machines, each
+// at its last reply's speed, Σ when more than one); with none working it shows the focused
+// session's last speed, dimmed.
 // Chips act: changed opens the Changes panel, ↑ ↓ open a push / pull menu. Colors come
 // from theme().
 // From github.com/cybertron288/herdr-mods (session-bar, 34e7c33, MIT: see LICENSE), renamed,
@@ -20,8 +23,8 @@
 // github.com/nozikov/herdr-usage-limits (MIT).
 import { View, div, svg } from "gpui-kit";
 import { HoverCard, v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines } from "herdr";
-import { modelName, windowLabel, meterView, ago, isStale, speedView } from "./usage.js";
+import { spaces, panes, focused, agents, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines } from "herdr";
+import { modelName, windowLabel, meterView, ago, isStale, speedView, totalSpeed } from "./usage.js";
 
 const NAME = "herdr-tsugliani-session-bar";
 const ICON = (name) => `mods/${NAME}/${name}.svg`;
@@ -31,7 +34,7 @@ const CARD_OPEN_MS = 350, CARD_CLOSE_MS = 300; // passing over the bar doesn't f
 const infoDir = () => `${home()}/.local/state/herdr-session-bar`;
 // The same folder on another machine, from its home (where exec starts there).
 const REMOTE_INFO = ".local/state/herdr-session-bar";
-const REMOTE_MS = 4000, LIMITS_MS = 30000;
+const REMOTE_MS = 4000, LIMITS_MS = 30000, TOTAL_MS = 4000;
 // "zboxdev/t1g" -> { machine: "zboxdev", id: "t1g" }; a terminal here has no machine.
 function splitTerminal(terminal) {
   const at = terminal?.indexOf("/") ?? -1;
@@ -180,6 +183,9 @@ export default class SessionBar extends View {
     // Every machine's limits, and this computer's folder again in case its watch ended.
     cx.timer.every(LIMITS_MS, (cx) => { this.readInfo(cx); this.readRemoteLimits(cx); });
     this.readRemoteLimits(cx);
+    // Every working Claude agent's speed, added up for the speed chip.
+    cx.timer.every(TOTAL_MS, (cx) => this.readTotal(cx));
+    this.readTotal(cx);
     // Whether the plugin is enabled at all lives in Claude Code's settings.
     cx.timer.every(30000, (cx) => this.readPlugin(cx));
     this.readPlugin(cx);
@@ -213,6 +219,45 @@ export default class SessionBar extends View {
       this.pickLimits();
       if (where().terminal === terminal) { this.info = info; this.router = router?.ended ? null : router; }
       cx.notify();
+    });
+  }
+
+  // The working Claude agents' <terminal>.json files, this computer's and each machine's
+  // (one exec there for all of its own), into this.total; one round at a time.
+  readTotal(cx) {
+    if (this.readingTotal) return;
+    const working = agents().filter((a) => a.status === "working" && (a.app === "claude-code" || a.program?.key === "claude"));
+    if (!working.length) { if (this.total) { this.total = null; cx.notify(); } return; }
+    const byMachine = new Map();
+    for (const a of working) {
+      const { machine, id } = splitTerminal(a.address);
+      if (!id) continue;
+      if (!byMachine.has(machine)) byMachine.set(machine, []);
+      byMachine.get(machine).push({ id, name: a.tab_name || a.space_name || a.address, address: a.address });
+    }
+    this.readingTotal = true;
+    cx.spawn(async (cx) => {
+      try {
+        const read = async (path) => { try { return JSON.parse((await readTextFile(path)) ?? "null"); } catch { return null; } };
+        const entries = [];
+        await Promise.all([...byMachine].map(async ([machine, list]) => {
+          if (!machine) {
+            for (const a of list) entries.push({ name: a.name, address: a.address, speed: (await read(`${infoDir()}/${a.id}.json`))?.speed });
+            return;
+          }
+          // One line per file: its id, a tab, its JSON (written on one line), or nothing.
+          const r = await exec("sh", ["-c", 'for f; do printf "%s\\t" "$f"; head -n 1 "$f.json" 2>/dev/null; echo; done', "sh", ...list.map((a) => `${REMOTE_INFO}/${a.id}`)], { on: machine, timeout: 10000 }).catch(() => null);
+          const got = new Map();
+          for (const line of r?.code === 0 ? r.stdout.split("\n") : []) {
+            const tab = line.indexOf("\t");
+            if (tab < 0) continue;
+            try { got.set(line.slice(0, tab).split("/").pop(), JSON.parse(line.slice(tab + 1))); } catch {}
+          }
+          for (const a of list) entries.push({ name: `${a.name} · ${machine}`, address: a.address, speed: got.get(a.id)?.speed });
+        }));
+        this.total = totalSpeed(entries);
+        cx.notify();
+      } finally { this.readingTotal = false; }
     });
   }
 
@@ -315,6 +360,15 @@ export default class SessionBar extends View {
           .child(div().text_size(11).text_color(t.dim).child(i.speedView.detail)))
         .children(i.views.map((v) => this.cardRow(t, v)))
         .child(div().h(1).flex_none().bg(t.border)))
+      .when(Boolean(this.total), (el) => el
+        .child(h_flex().id("sb-card-total").gap(8).items_center()
+          .tooltip("The bar's speed: every Claude agent working right now, each at its last reply's speed, added up.")
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Working now · ${this.total.count} agent${this.total.count === 1 ? "" : "s"}`))
+          .child(div().flex_none().whitespace_nowrap().child(`${this.total.tps} tok/s`)))
+        .children(this.total.rows.map((r) => h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
+          .child(div().flex_1().min_w(0).truncate().child(r.name))
+          .child(div().flex_none().whitespace_nowrap().child(`${r.tps} tok/s`))))
+        .child(div().h(1).flex_none().bg(t.border)))
       .when(limits.length > 0, (el) => el.child(v_flex().gap(6).opacity(stale ? 0.55 : 1).children(limits.map((v) => this.cardRow(t, v)))))
       .when(limits.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("Limits appear after Claude's first reply")))
       .child(div().text_size(10.5).text_color(t.dim).child("Bar: used · tick: time passed · from Claude Code's status line"));
@@ -376,7 +430,8 @@ export default class SessionBar extends View {
       session ? chip("sb-model", { icon: "sparkles", iconColor: t.ansi3, color: t.foreground },
         div().child(modelName(session.model)),
         mid ? div().text_color(t.dim).child([session.effort, wide ? windowLabel(session.window) : null].filter(Boolean).join(" · ")) : null) : null,
-      session?.speedView && mid ? chip("sb-speed", { color: t.muted }, div().whitespace_nowrap().child(session.speedView.bar)) : null,
+      this.total && mid ? chip("sb-speed", { color: t.muted }, div().whitespace_nowrap().child(this.total.bar))
+        : session?.speedView && mid ? chip("sb-speed", { color: t.dim }, div().whitespace_nowrap().child(session.speedView.bar)) : null,
       ...(session?.views ?? []).map(meterChip),
     ].filter(Boolean);
     const limitChips = limits.map(meterChip);
