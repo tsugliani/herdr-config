@@ -9,6 +9,8 @@
     "ctrl-shift-tab": "tab.prev",
     "cmd-shift-]": "tab.next",
     "cmd-shift-[": "tab.prev",
+    "cmd-left": "tab.prev",
+    "cmd-right": "tab.next",
     "cmd-alt-]": "space.next",
     "cmd-alt-[": "space.prev",
     "cmd-]": "agent.next",
@@ -68,8 +70,6 @@
     "alt-left": "send:\u001bb",
     "alt-right": "send:\u001bf",
     "alt-backspace": "send:\u0017",
-    "cmd-left": "send:\u0001",
-    "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015"
   }
 }
