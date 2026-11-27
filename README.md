@@ -179,10 +179,12 @@ everywhere; `terminal` keys only while a terminal has focus. Each maps a key
 to a Herdr command (`herdr-app commands` lists them), or `send:<text>` to type
 into the terminal.
 
-`./herdr.sh install` merges it into Herdr's own `keys.json`: its keys win, and
-keys you have only in Herdr stay. The first install keeps Herdr's file as
-`~/.config/herdr-app/backups/keys.prev.json`, and `./herdr.sh uninstall` puts
-it back.
+`./herdr.sh install` replaces Herdr's own `keys.json` with it, so a key removed
+here is removed there too. Like the mods and layouts, it stops if Herdr's file
+differs (a key changed in Herdr's settings): `./herdr.sh pull` brings that
+change here first, or `--force` replaces it (with a backup). The first install
+keeps Herdr's file as `~/.config/herdr-app/backups/keys.prev.json`, and
+`./herdr.sh uninstall` puts it back.
 
 ## Install
 
@@ -190,7 +192,7 @@ Needs Herdr running at least once (it creates `~/.config/herdr-app`).
 
 ```sh
 git clone <this repo> && cd herdr-config
-./herdr.sh install        # copies layouts/, themes/ and mods/ into Herdr, merges keys.json into its keys, and switches to herdr-tsugliani-git and Catppuccin Mocha
+./herdr.sh install        # copies layouts/, themes/, mods/ and keys.json into Herdr, and switches to herdr-tsugliani-git and Catppuccin Mocha
 ```
 
 `ctrl-shift-l` (`cmd-shift-l` on macOS) cycles back to your previous layout.

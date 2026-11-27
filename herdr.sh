@@ -2,7 +2,7 @@
 # Installs this repo's layouts and mods into the Herdr app's home, and brings
 # changes made there back.
 #
-#   ./herdr.sh install [--force]   copy layouts/, themes/ and mods/ into Herdr, merge keys.json into its keys,
+#   ./herdr.sh install [--force]   copy layouts/, themes/, mods/ and keys.json into Herdr,
 #                                  check the mods, switch layout and theme, and point Claude Code's
 #                                  statusLine at the session bar's script, here and on each connected
 #                                  machine with Claude Code (keys and statusLine need jq)
@@ -12,8 +12,8 @@
 #
 # Copies, not symlinks: Herdr doesn't hot-reload a mod folder that is a symlink.
 # keys.json is the whole keymap (Herdr's defaults plus this repo's changes), to read and edit
-# in one place: install merges it into Herdr's own keys.json (keys only the person has stay),
-# keeping Herdr's file as it was the first time; uninstall puts that file back.
+# in one place: install replaces Herdr's own keys.json with it, like any other file here
+# (keeping Herdr's file as it was the first time; uninstall puts that file back).
 # HERDR_APP_HOME picks another Herdr home (default ~/.config/herdr-app).
 set -euo pipefail
 
@@ -44,50 +44,30 @@ conflicts() {
     [ -e "$HOME_DIR/$f" ] || continue
     cmp -s "$REPO/$f" "$HOME_DIR/$f" || echo "$f"
   done
-  [ -n "$(keys_query clashes)" ] && echo "keys.json"
+  keys_ready && ! keys_same && echo "keys.json"
   return 0
 }
 
-# ── Keys: this repo's keys.json, merged into Herdr's ─────────────────────────────────────
+# ── Keys: this repo's keys.json, Herdr's whole keymap ───────────────────────────────────
 KEYS="$REPO/keys.json"
 KEYS_HOME="$HOME_DIR/keys.json"
 KEYS_PREV="$HOME_DIR/backups/keys.prev.json"
-# Each of this repo's keys as [section, key, action]; $h is Herdr's keys.json.
-KEYS_EACH='$r[0] | to_entries[] | .key as $s | .value | to_entries[] | [$s, .key, .value]'
 keys_ready() { [ -f "$KEYS" ] && [ -f "$KEYS_HOME" ] && command -v jq >/dev/null; }
-
-# One line per key: clashes (Herdr binds it to something else) or missing (not bound there).
-keys_query() {
-  keys_ready || return 0
-  local test
-  case "$1" in
-    clashes) test='$h[0][$e[0]][$e[1]] != null and $h[0][$e[0]][$e[1]] != $e[2]' ;;
-    missing) test='$h[0][$e[0]][$e[1]] == null' ;;
-  esac
-  jq -rn --slurpfile r "$KEYS" --slurpfile h "$KEYS_HOME" \
-    "$KEYS_EACH | . as \$e | select($test) | \"\(\$e[0]): \(\$e[1])\""
-}
-
-# Rewrites Herdr's keys.json through a jq filter ($r is this repo's keys), only when it changes.
-keys_write() {
-  local next; next="$(jq --slurpfile r "$KEYS" "$1" "$KEYS_HOME")"
-  [ "$(jq -S . <<<"$next")" = "$(jq -S . "$KEYS_HOME")" ] && return 1
-  printf '%s\n' "$next" > "$KEYS_HOME.tmp" && mv -f "$KEYS_HOME.tmp" "$KEYS_HOME"
-}
+# The same keymap, whatever the spacing or order.
+keys_same() { [ "$(jq -S . "$KEYS")" = "$(jq -S . "$KEYS_HOME")" ]; }
 
 install_keys() {
   [ -f "$KEYS" ] || return 0
-  command -v jq >/dev/null || { echo "jq is missing (brew install jq): keys.json not merged"; return; }
-  [ -f "$KEYS_HOME" ] || { echo "No $KEYS_HOME yet (start Herdr once): keys.json not merged"; return; }
-  [ -f "$KEYS_PREV" ] || { mkdir -p "$HOME_DIR/backups"; cp "$KEYS_HOME" "$KEYS_PREV"; }
-  if keys_write "reduce ($KEYS_EACH) as \$e (.; .[\$e[0]][\$e[1]] = \$e[2])"; then
-    echo "merged keys.json into Herdr's keys"
-  else
-    echo "Herdr's keys already have keys.json"
+  command -v jq >/dev/null || { echo "jq is missing (brew install jq): keys.json not installed"; return; }
+  jq -e . "$KEYS" >/dev/null 2>&1 || { echo "keys.json isn't valid JSON: not installed"; return; }
+  if [ -f "$KEYS_HOME" ]; then
+    [ -f "$KEYS_PREV" ] || { mkdir -p "$HOME_DIR/backups"; cp "$KEYS_HOME" "$KEYS_PREV"; }
+    keys_same && { echo "Herdr's keys already match keys.json"; return; }
   fi
+  cp "$KEYS" "$KEYS_HOME.tmp" && mv -f "$KEYS_HOME.tmp" "$KEYS_HOME"
+  echo "installed keys.json"
 }
 
-# keys.json becomes Herdr's whole keymap as it is now.
 pull_keys() {
   keys_ready || return 0
   cp "$KEYS_HOME" "$KEYS"
@@ -243,7 +223,7 @@ status() {
   local clash; clash="$(conflicts)"
   for m in $(mods); do [ -e "$HOME_DIR/mods/$m" ] || echo "not installed: mods/$m"; done
   for f in $(files); do [ -e "$HOME_DIR/$f" ] || echo "not installed: $f"; done
-  keys_query missing | sed 's/^/not installed: keys.json /'
+  [ -f "$KEYS" ] && [ ! -f "$KEYS_HOME" ] && echo "not installed: keys.json"
   if [ -n "$clash" ]; then echo "differs:"; echo "$clash" | sed 's/^/  /'; else echo "installed copies match this repo"; fi
   local sl; sl="$(statusline_now)"
   if [ "$sl" = "$STATUSLINE" ]; then echo "Claude Code's statusLine runs claude-statusline.sh"
