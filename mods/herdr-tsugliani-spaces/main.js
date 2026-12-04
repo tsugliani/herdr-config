@@ -15,7 +15,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout, checking } from "herdr";
 import { KEY as LEGACY, place as placeIn, newFolder, rename as renameFolder, remove as removeFolder, tag, inSection,
   fromDoc, toDoc, docParams, rpcInput, parseReplies, isConflict } from "./folders.js";
 
@@ -35,6 +35,7 @@ function setCache(m, version, value) {
 
 // Requests to the cores, all in one `hc connect`: replies by id.
 async function rpc(requests) {
+  if (checking()) return parseReplies(""); // herdr-app check: never read or write the cores' documents
   const r = await exec("sh", ["-c", 'H=$(command -v hc || echo "$HOME/.local/bin/hc"); printf "%s" "$1" | "$H" connect', "sh", rpcInput(requests)]);
   return parseReplies(r.stdout);
 }
@@ -203,7 +204,7 @@ export default class Spaces extends View {
 
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
+      if (!checking()) try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
       cx.notify();
     });
   }

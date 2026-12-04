@@ -11,7 +11,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -59,6 +59,7 @@ const CORE_MS = 30000;
 
 // Each terminal's last status change on its core (ms), by address, in one `hc connect`.
 async function coreSince() {
+  if (checking()) return null; // herdr-app check: no hc connect
   const req = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "terminal.list", params: {} }) + "\n";
   const r = await exec("sh", ["-c", 'H=$(command -v hc || echo "$HOME/.local/bin/hc"); printf "%s" "$1" | "$H" connect', "sh", req], { timeout: 15000 });
   for (const line of String(r.stdout ?? "").split("\n")) {
