@@ -95,3 +95,38 @@ export function totalSpeed(entries) {
   const tps = rows.reduce((n, r) => n + r.tps, 0);
   return { tps, count: rows.length, rows: rows.sort((a, b) => b.tps - a.tps), bar: rows.length > 1 ? `Σ ${tps} tok/s` : `${tps} tok/s` };
 }
+
+// The speed chip's total over the last half hour, for the card's sparkline. history is
+// [{ at, sum, n, max }]: one bucket per SPARK_BUCKET_MS, `at` its start, holding the
+// samples taken in it (the chip's total, 0 when nothing works). addSample returns a new
+// array and drops buckets older than the window.
+export const SPARK_BUCKET_MS = 30_000, SPARK_BUCKETS = 60; // 30 min
+
+export function addSample(history, nowMs, tps) {
+  const at = nowMs - (nowMs % SPARK_BUCKET_MS);
+  const since = at - (SPARK_BUCKETS - 1) * SPARK_BUCKET_MS;
+  const kept = (history ?? []).filter((b) => b && b.at >= since && b.at <= at);
+  const last = kept[kept.length - 1];
+  const v = Math.max(0, Number(tps) || 0);
+  if (last && last.at === at) return [...kept.slice(0, -1), { at, sum: last.sum + v, n: last.n + 1, max: Math.max(last.max, v) }];
+  return [...kept, { at, sum: v, n: 1, max: v }];
+}
+
+// SPARK_BUCKETS values, oldest first, each its bucket's average (null where nothing was
+// sampled: the app wasn't running), with the peak and the average over the sampled time.
+// Null when every sample was 0.
+export function sparkline(history, nowMs) {
+  const at = nowMs - (nowMs % SPARK_BUCKET_MS);
+  const byAt = new Map((history ?? []).map((b) => [b.at, b]));
+  const values = [];
+  let peak = 0, sum = 0, n = 0;
+  for (let k = SPARK_BUCKETS - 1; k >= 0; k--) {
+    const b = byAt.get(at - k * SPARK_BUCKET_MS);
+    if (!b || !b.n) { values.push(null); continue; }
+    values.push(Math.round(b.sum / b.n));
+    peak = Math.max(peak, b.max);
+    sum += b.sum; n += b.n;
+  }
+  if (!(peak > 0)) return null;
+  return { values, peak: Math.round(peak), avg: Math.round(sum / n) };
+}

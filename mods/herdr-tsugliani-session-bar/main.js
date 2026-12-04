@@ -14,7 +14,8 @@
 // estimate per reply, worked out by the script, with the session average in the card. The
 // speed chip adds up every Claude agent working right now (here and on the machines, each
 // at its last reply's speed, Σ when more than one); with none working it shows the focused
-// session's last speed, dimmed.
+// session's last speed, dimmed. The card draws that total over the last 30 min as a
+// sparkline (30 s bars, kept across reloads).
 // Chips act: changed opens the Changes panel, ↑ ↓ open a push / pull menu. Colors come
 // from theme().
 // From github.com/cybertron288/herdr-mods (session-bar, 34e7c33, MIT: see LICENSE), renamed,
@@ -24,7 +25,7 @@
 import { View, div, svg } from "gpui-kit";
 import { HoverCard, v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, agents, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines } from "herdr";
-import { modelName, windowLabel, meterView, ago, isStale, speedView, totalSpeed } from "./usage.js";
+import { modelName, windowLabel, meterView, ago, isStale, speedView, totalSpeed, addSample, sparkline, SPARK_BUCKETS, SPARK_BUCKET_MS } from "./usage.js";
 
 const NAME = "herdr-tsugliani-session-bar";
 const ICON = (name) => `mods/${NAME}/${name}.svg`;
@@ -35,6 +36,7 @@ const infoDir = () => `${home()}/.local/state/herdr-session-bar`;
 // The same folder on another machine, from its home (where exec starts there).
 const REMOTE_INFO = ".local/state/herdr-session-bar";
 const REMOTE_MS = 4000, LIMITS_MS = 30000, TOTAL_MS = 4000;
+const SPARK_KEY = "speed.history", SPARK_H = 28, SPARK_BAR_W = 4;
 // "zboxdev/t1g" -> { machine: "zboxdev", id: "t1g" }; a terminal here has no machine.
 function splitTerminal(terminal) {
   const at = terminal?.indexOf("/") ?? -1;
@@ -124,6 +126,7 @@ export default class SessionBar extends View {
     if (this.popup) return;
     this.git = null; this.info = null; this.limits = null; this.width = 1000;
     this.localLimits = null; this.remoteLimits = {};
+    try { this.speedHistory = JSON.parse(localStorage.getItem(SPARK_KEY) ?? "[]"); } catch { this.speedHistory = []; }
     cx.timer.every(8000, (cx) => this.refresh(cx));
     // Ticks, times to reset and staleness move with the clock.
     cx.timer.every(60000, (cx) => cx.notify());
@@ -227,7 +230,7 @@ export default class SessionBar extends View {
   readTotal(cx) {
     if (this.readingTotal) return;
     const working = agents().filter((a) => a.status === "working" && (a.app === "claude-code" || a.program?.key === "claude"));
-    if (!working.length) { if (this.total) { this.total = null; cx.notify(); } return; }
+    if (!working.length) { this.sample(0); if (this.total) { this.total = null; cx.notify(); } return; }
     const byMachine = new Map();
     for (const a of working) {
       const { machine, id } = splitTerminal(a.address);
@@ -256,9 +259,36 @@ export default class SessionBar extends View {
           for (const a of list) entries.push({ name: `${a.name} · ${machine}`, address: a.address, speed: got.get(a.id)?.speed });
         }));
         this.total = totalSpeed(entries);
+        this.sample(this.total?.tps ?? 0);
         cx.notify();
       } finally { this.readingTotal = false; }
     });
+  }
+
+  // One reading of the chip's total into the half-hour history; saved as each 30 s bucket
+  // fills, so a reload keeps the line.
+  sample(tps) {
+    const before = this.speedHistory.length ? this.speedHistory[this.speedHistory.length - 1].at : null;
+    this.speedHistory = addSample(this.speedHistory, Date.now(), tps);
+    if (this.speedHistory[this.speedHistory.length - 1].at !== before) localStorage.setItem(SPARK_KEY, JSON.stringify(this.speedHistory));
+  }
+
+  // The chip's total over the last 30 min, one bar per 30 s; hover a bar for its value.
+  spark(t, s) {
+    const bars = s.values.map((v, k) => {
+      const mins = Math.round(((SPARK_BUCKETS - 1 - k) * SPARK_BUCKET_MS) / 60000);
+      const h = v == null ? 0 : v > 0 ? Math.max(2, Math.round((SPARK_H * v) / s.peak)) : 1;
+      return div().id(`sb-spark-${k}`).w(SPARK_BAR_W).h(SPARK_H).flex_none().flex().flex_col().justify_end()
+        .when(v != null, (el) => el.tooltip(`${mins ? `${mins} min ago` : "now"}: ${v} tok/s`))
+        .child(div().w_full().h(h).rounded(1).bg(v > 0 ? t.accent : t.border).opacity(k === SPARK_BUCKETS - 1 ? 1 : 0.8));
+    });
+    return v_flex().gap(4)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child("Last 30 min"))
+        .child(div().flex_none().whitespace_nowrap().text_size(11).text_color(t.dim).child(`peak ${s.peak} · avg ${s.avg} tok/s`)))
+      .child(h_flex().id("sb-spark").gap(1).items_end().h(SPARK_H).children(bars))
+      .child(h_flex().text_size(10.5).text_color(t.dim)
+        .child(div().flex_1().child("30 min ago")).child(div().flex_none().child("now")));
   }
 
   // Each connected machine's limits.json; one round at a time.
@@ -342,6 +372,7 @@ export default class SessionBar extends View {
   // Everything known, on hover: this session, then the account's limits and their resets.
   card(t, session, limits, router, stale) {
     const i = session, nowMs = Date.now(), at = this.limits?.at ?? i?.at ?? null;
+    const spark = sparkline(this.speedHistory, nowMs);
     return v_flex().id("sb-card").w(CARD_W).p(12).gap(9).rounded(8).border(1).border_color(t.border).bg(t.popover ?? t.surface).shadow_lg()
       .text_size(12).text_color(t.foreground)
       .child(h_flex().gap(8).items_center()
@@ -369,6 +400,7 @@ export default class SessionBar extends View {
           .child(div().flex_1().min_w(0).truncate().child(r.name))
           .child(div().flex_none().whitespace_nowrap().child(`${r.tps} tok/s`))))
         .child(div().h(1).flex_none().bg(t.border)))
+      .when(Boolean(spark), (el) => el.child(this.spark(t, spark)).child(div().h(1).flex_none().bg(t.border)))
       .when(limits.length > 0, (el) => el.child(v_flex().gap(6).opacity(stale ? 0.55 : 1).children(limits.map((v) => this.cardRow(t, v)))))
       .when(limits.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("Limits appear after Claude's first reply")))
       .child(div().text_size(10.5).text_color(t.dim).child("Bar: used · tick: time passed · from Claude Code's status line"));

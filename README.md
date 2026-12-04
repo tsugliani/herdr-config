@@ -132,7 +132,11 @@ panel. It works on remote machines too: git runs where the space is.
   (mostly tool calls) are left out.
 
 Rest the pointer on them for the full card, which adds the session's average
-speed; a reading older than 15 minutes is dimmed.
+speed; a reading older than 15 minutes is dimmed. The card also has a
+sparkline of the total tok/s across every working agent over the last 30
+minutes, one bar per 30 seconds. It shows the peak and the average; hover a bar
+for its value. The history survives a mod reload, and there are gaps where Herdr
+wasn't running.
 
 No plugin: Claude Code's own status line feeds it. `./herdr.sh install` points
 `statusLine` in `~/.claude/settings.json` at the mod's `claude-statusline.sh`

@@ -1,7 +1,7 @@
 // node --test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { level, timeLeft, ago, isStale, elapsed, meterView, modelName, windowLabel, STALE_MS, speedView, totalSpeed } from "../mods/herdr-tsugliani-session-bar/usage.js";
+import { level, timeLeft, ago, isStale, elapsed, meterView, modelName, windowLabel, STALE_MS, speedView, totalSpeed, addSample, sparkline, SPARK_BUCKET_MS, SPARK_BUCKETS } from "../mods/herdr-tsugliani-session-bar/usage.js";
 
 const NOW = 1_800_000_000; // seconds
 const H = 3600, D = 86400;
@@ -90,4 +90,21 @@ test("totalSpeed adds up the working agents' last speeds", () => {
   assert.deepEqual([one.tps, one.count, one.bar], [80, 1, "80 tok/s"]);
   const two = totalSpeed([{ name: "a", speed: { last: { tps: 80 } } }, { name: "b", speed: { last: { tps: 120 } } }]);
   assert.deepEqual([two.tps, two.count, two.bar, two.rows[0].name], [200, 2, "Σ 200 tok/s", "b"]);
+});
+
+test("the sparkline averages each 30 s bucket over the last 30 min", () => {
+  const T = 1_800_000_000_000; // ms, on a bucket's start
+  let h = addSample([], T, 100);
+  h = addSample(h, T + 4000, 200);
+  assert.deepEqual(h, [{ at: T, sum: 300, n: 2, max: 200 }]);
+  h = addSample(h, T + SPARK_BUCKET_MS, 0);
+  const s = sparkline(h, T + SPARK_BUCKET_MS);
+  assert.equal(s.values.length, SPARK_BUCKETS);
+  assert.deepEqual(s.values.slice(-3), [null, 150, 0]);
+  assert.deepEqual([s.peak, s.avg], [200, 100]);
+  // 30 min on, the first bucket has left the window.
+  const later = addSample(h, T + SPARK_BUCKETS * SPARK_BUCKET_MS, 50);
+  assert.equal(later.some((b) => b.at === T), false);
+  assert.equal(sparkline(addSample([], T, 0), T), null);
+  assert.equal(sparkline([], T), null);
 });
