@@ -126,19 +126,39 @@ export default class GitChanges extends View {
     this.search.on("submit", (_e, cx) => { const first = this.shownRefs()[0]; if (first) this.choose(first, cx); });
     this.refresh(cx);
     // Paused while the window is hidden (folder watches still refresh); caught up in render.
-    cx.timer.every(10000, (cx) => { if (away()) this.missed = true; else this.refresh(cx); });
+    // Every 10 s (longer for a slow repo: see quietUntil), and after the folder watch saw a
+    // change. Nothing runs while the window is hidden or another app is in front; coming
+    // back catches up once (Herdr 0.1.18's Changes panel does the same).
+    this.quietUntil = 0; this.pollAt = Date.now() + 10000;
+    cx.timer.every(500, (cx) => this.refreshIfDue(cx));
   }
 
+  refreshIfDue(cx) {
+    const active = !away() && window()?.active !== false;
+    const back = active && this.wasActive === false;
+    this.wasActive = active;
+    if (!active) return;
+    const now = Date.now();
+    if (back && (this.dirty || !this.watched)) this.missed = true;
+    if (this.loading || this.busy || now < this.quietUntil) return;
+    if (this.missed || this.dirty || now >= this.pollAt) { this.missed = false; this.dirty = false; this.refresh(cx); }
+  }
+
+  // The repo's folder watch marks it dirty; refreshIfDue scans when the window is in front
+  // and a slow repo's quiet time is over. Leaving the repo cancels the watch.
   watch(root, cx) {
     if (this.on || this.watched === root) return;
+    this.pendingWatch?.cancel?.();
     this.watched = root;
     cx.spawn(async (cx) => {
       try {
         while (this.watched === root) {
-          await watchFolder(root);
-          if (this.watched === root) this.refresh(cx);
+          const pending = this.pendingWatch = watchFolder(root);
+          const paths = await pending;
+          if (this.watched !== root) break;
+          if (paths?.length !== 0) { this.dirty = true; this.refreshIfDue(cx); }
         }
-      } catch { this.watched = null; }
+      } catch { if (this.watched === root) this.watched = null; }
     });
   }
 
@@ -159,10 +179,12 @@ export default class GitChanges extends View {
     if (context !== this.context) {
       this.context = context; this.root = null; this.files = []; this.open = null; this.commits = []; this.selected = null;
       this.base = null; this.compare = "HEAD"; this.withWork = false; this.picking = null; this.refs = []; this.ahead = null;
-      this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.watched = null; this.limited = false;
+      this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.limited = false;
+      this.pendingWatch?.cancel?.(); this.pendingWatch = null; this.watched = null; this.quietUntil = 0; this.dirty = false;
     }
     if (!cwd) return;
     const live = () => key() === context && this.gen === gen;
+    this.pollAt = Date.now() + 10000;
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
@@ -200,10 +222,17 @@ export default class GitChanges extends View {
   }
 
   async loadWorking(git) {
+    const started = Date.now();
     const status = await git(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]);
+    // A slow repo (a status over 0.5 s) waits 5x as long before the next scan, at most a minute.
+    const took = Date.now() - started, delay = took < 500 ? 0 : Math.min(60000, 5 * took);
+    this.quietUntil = Date.now() + delay;
+    this.pollAt = Date.now() + Math.max(10000, delay);
     if (status.code !== 0) throw new Error(status.stderr);
     const stats = {};
-    const results = this.hasHead ? [await git(["diff", "HEAD", "--numstat", "-z", "--no-renames"])] : [await git(["diff", "--cached", "--numstat", "-z", "--no-renames"]), await git(["diff", "--numstat", "-z", "--no-renames"])];
+    // Only untracked files: no tracked diff to count.
+    const tracked = status.stdout.split("\0").some((e) => e && !e.startsWith("??"));
+    const results = !tracked ? [] : this.hasHead ? [await git(["diff", "HEAD", "--numstat", "-z", "--no-renames"])] : [await git(["diff", "--cached", "--numstat", "-z", "--no-renames"]), await git(["diff", "--numstat", "-z", "--no-renames"])];
     for (const result of results) {
       if (result.code !== 0) throw new Error(result.stderr);
       for (const entry of result.stdout.split("\0")) {
@@ -361,7 +390,7 @@ export default class GitChanges extends View {
         }
         if (key() === context) { this.message = ""; this.input.set_value(""); }
       } catch (e) { if (key() === context) this.note = `Commit failed: ${e}`; }
-      finally { this.busy = false; this.refresh(cx); cx.notify(); }
+      finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
     });
     cx.notify();
   }
