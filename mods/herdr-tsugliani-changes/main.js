@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, run, setShared, shared, window } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, run, setShared, shared, window, props } from "herdr";
 // The window is minimized, covered or on another Space (null during herdr-app check).
 const away = () => window()?.visible === false;
 
@@ -513,7 +513,11 @@ export default class GitChanges extends View {
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     const commits = this.mode === "history" && !this.selected;
-    return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
+    // Bare (props.bare): drawn straight on the layout's sheet, without a card of its own.
+    const bare = props()?.bare === true;
+    return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape" && this.picking) { this.picking = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
         else if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }

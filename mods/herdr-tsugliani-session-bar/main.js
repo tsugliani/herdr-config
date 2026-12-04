@@ -480,7 +480,7 @@ export default class SessionBar extends View {
       : HoverCard.new("sb-card-hover").anchor("bottom_right").open_delay(CARD_OPEN_MS).close_delay(CARD_CLOSE_MS)
         .trigger(group)
         .content(this.card(t, session, limits, router, stale));
-    return h_flex().id(NAME).size_full().px(14).gap(8).items_center().overflow_hidden().bg(t.chrome).border_t(1).border_color(t.border).text_size(12).text_color(t.muted)
+    return h_flex().id(NAME).size_full().px(14).gap(8).items_center().overflow_hidden().bg(t.chrome).text_size(12).text_color(t.muted)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 8) { this.width = size.width; cx.notify(); } })
       .children(left)
       .child(div().flex_1().min_w(8))
