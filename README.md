@@ -153,7 +153,16 @@ under them below zoom 1.
 #### `herdr-tsugliani-footer`: sidebar footer
 
 The sidebar's bottom row, on one line: Settings, and Add machine as a `+` at
-its right end.
+its right end. The `+` opens `herdr-tsugliani-machine-add`.
+
+#### `herdr-tsugliani-machine-add`: add a machine as any user
+
+A clone of Herdr's Add machine dialog that adds a **Connect as** field next to
+the ssh config hosts. Leave it empty to log in as the `User` from
+`~/.ssh/config`, or type a user to add `user@host` instead. That way you can add
+the same host once for each user. If a machine with the host's name already
+exists, the new one is called `<host>-<user>`. You can also type `user@host` in
+the field at the bottom.
 
 #### `herdr-tsugliani-tiger` and `herdr-tsugliani-octopus`: pixel-art creatures
 
