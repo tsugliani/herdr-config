@@ -15,7 +15,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout, checking } from "herdr";
+import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout, checking, layoutOptions } from "herdr";
 import { KEY as LEGACY, place as placeIn, newFolder, rename as renameFolder, remove as removeFolder, tag, inSection,
   fromDoc, toDoc, docParams, rpcInput, parseReplies, isConflict } from "./folders.js";
 
@@ -141,6 +141,10 @@ const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
+// Settings › Look › Space marks (the layout's space_marks option): a colour dot, or the
+// space's letter on a colour square.
+const lettersOn = () => layoutOptions().space_marks === "letter";
+
 function spaceAvatar(name) {
   return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
 }
@@ -558,7 +562,9 @@ export default class Spaces extends View {
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    // A letter needs a strong colour under it; a dot reads in the theme's own.
+    const fill = color.startsWith("#") ? color : lettersOn() ? (MARK[color] ?? t[color]) : (t[color] ?? MARK[color]);
+    const emoji = EMOJI.exec(w.name)?.[0];
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -609,8 +615,11 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
+          .when(!tree && lettersOn(), el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
+          // A dot, or the name's leading emoji in its place (then left out of the name).
+          .when(!tree && !lettersOn(), el => el.child(h_flex().w(18).flex_none().items_center().justify_center()
+            .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(emoji && !tree && !lettersOn() ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
   }

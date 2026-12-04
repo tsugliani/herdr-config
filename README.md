@@ -42,6 +42,11 @@ and agents:
 - **Right panel** (368 px, hidden until you open it, inside the sheet): Herdr's own Files panel,
   or the Changes panel below. The **Files** and **Changes** buttons in the tab
   bar switch between them.
+- **Settings › Look** lists the layout's options, the same four as Herdr's own
+  layout: *Pane gaps* (cards with a gap between panes, instead of 1 px lines),
+  *Sidebar button* (fold to the rail, or hide; `cmd-b` or the tab bar's
+  sidebar button brings it back), *Space marks* (a colour dot or the space's
+  letter) and *Helpers* (whether an agent's sub-agents start folded).
 - **Session bar** (28 px): along the bottom of the work area, in place of
   Herdr's status bar.
 

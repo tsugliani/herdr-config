@@ -10,7 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -27,6 +27,9 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 // To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
 function toggleSidebar() {
   const width = find(layout(), "sidebar")?.size?.px;
+  // Settings › Look › Sidebar button set to Hide: the sidebar goes away (cmd-b or the
+  // tab bar's sidebar button bring it back) instead of folding to the rail.
+  if (!narrow() && layoutOptions().sidebar_button === "hide") { setShared("sidebar.width", width); run("layout.hide", { id: "sidebar" }); return; }
   if (!narrow()) setShared("sidebar.width", width);
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());
@@ -110,6 +113,9 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    // An agent's helpers (sub-agents): address -> folded, as last chosen here; others
+    // follow Settings › Look › Helpers (the layout's helpers option).
+    this.kids = new Map();
     // Inactive starts folded; opening it is remembered.
     if (localStorage.getItem("inactive.open") !== "1") this.folded.add("inactive");
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -174,6 +180,10 @@ export default class Agents extends View {
 
   since(a) {
     return this.core[a.address] ?? this.changed[a.address]?.at ?? 0;
+  }
+
+  kidsFolded(address) {
+    return this.kids.get(address) ?? layoutOptions().helpers === "folded";
   }
 
   rank(a) {
@@ -295,7 +305,7 @@ export default class Agents extends View {
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
-      if (this.folded.has(a.address)) return [r];
+      if (this.kidsFolded(a.address)) return [r];
       return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
     };
 
@@ -303,7 +313,7 @@ export default class Agents extends View {
     const fold = (a, subs) => {
       const sts = subs.map((s) => kidStatus(s.t, this.listed));
       const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
-      const open = !this.folded.has(a.address);
+      const open = !this.kidsFolded(a.address);
       return div()
         .id(`fold-${a.address}`)
         .h(18)
@@ -318,7 +328,7 @@ export default class Agents extends View {
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          open ? this.folded.add(a.address) : this.folded.delete(a.address);
+          this.kids.set(a.address, open);
           cx.notify();
         })
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none())
@@ -398,7 +408,7 @@ export default class Agents extends View {
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
-            this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);
+            this.kids.set(a.address, !this.kidsFolded(a.address));
             cx.notify();
           })).child(pic)))
         .child(h_flex().flex_1().min_w(0)

@@ -5,7 +5,7 @@
 // slid under them.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, window, shared, setShared, layout, settings } from "herdr";
+import { theme, run, window, shared, setShared, layout, settings, layoutOptions } from "herdr";
 
 const ICON = (name) => `mods/herdr-tsugliani-brand/${name}.svg`;
 
@@ -31,6 +31,9 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 // To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
 function toggleSidebar() {
   const width = find(layout(), "sidebar")?.size?.px;
+  // Settings › Look › Sidebar button set to Hide: the sidebar goes away (cmd-b or the
+  // tab bar's sidebar button bring it back) instead of folding to the rail.
+  if (!narrow() && layoutOptions().sidebar_button === "hide") { setShared("sidebar.width", width); run("layout.hide", { id: "sidebar" }); return; }
   if (!narrow()) setShared("sidebar.width", width);
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());

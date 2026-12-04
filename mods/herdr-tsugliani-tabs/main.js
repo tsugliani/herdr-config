@@ -197,6 +197,8 @@ export default class Tabs extends View {
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_end().bg(t.chrome)
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
+      // The sidebar hidden (Settings › Look › Sidebar button: Hide): a button to bring it back.
+      .when(Boolean(sidebar?.hidden), el => el.child(strip().child(button("restore-sidebar", svg("mods/workspace-chrome/sidebar.svg").size(15), () => run("layout.show", { id: "sidebar" })).tooltip("Show sidebar"))))
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_end().overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
