@@ -32,7 +32,10 @@ and agents:
 
 - **Sidebar** (268 px): the logo row, then the spaces and agents lists sharing
   the height, the two pixel-art creatures, and the Settings footer.
-- **Work area**: the tab bar over Herdr's terminal panes.
+- **Work area**: the tab bar over Herdr's terminal panes. Each pane is a
+  rounded card. Its header (Herdr's `sheet-pane`) shows the program, the
+  folder and the branch, and takes the program's background colour in
+  full-screen apps. Panes you're not in fade slightly (`veil`).
 - **Right panel** (368 px, hidden until you open it): Herdr's own Files panel,
   or the Changes panel below. The **Files** and **Changes** buttons in the tab
   bar switch between them.
