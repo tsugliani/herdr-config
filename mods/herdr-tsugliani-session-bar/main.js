@@ -36,6 +36,8 @@ const infoDir = () => `${home()}/.local/state/herdr-session-bar`;
 // The same folder on another machine, from its home (where exec starts there).
 const REMOTE_INFO = ".local/state/herdr-session-bar";
 const REMOTE_MS = 4000, LIMITS_MS = 30000, TOTAL_MS = 4000;
+// The window is minimized, covered or on another Space (null during herdr-app check).
+const away = () => window()?.visible === false;
 const SPARK_KEY = "speed.history", SPARK_H = 28, SPARK_BAR_W = 4;
 // "zboxdev/t1g" -> { machine: "zboxdev", id: "t1g" }; a terminal here has no machine.
 function splitTerminal(terminal) {
@@ -127,9 +129,11 @@ export default class SessionBar extends View {
     this.git = null; this.info = null; this.limits = null; this.width = 1000;
     this.localLimits = null; this.remoteLimits = {};
     try { this.speedHistory = JSON.parse(localStorage.getItem(SPARK_KEY) ?? "[]"); } catch { this.speedHistory = []; }
-    cx.timer.every(8000, (cx) => this.refresh(cx));
+    // While the window is hidden, git, the focused session and the limits wait (render
+    // catches up); the total speed keeps being read for the sparkline.
+    cx.timer.every(8000, (cx) => { if (away()) this.missed = true; else this.refresh(cx); });
     // Ticks, times to reset and staleness move with the clock.
-    cx.timer.every(60000, (cx) => cx.notify());
+    cx.timer.every(60000, (cx) => { if (!away()) cx.notify(); });
     this.watchInfo(cx);
   }
 
@@ -182,9 +186,9 @@ export default class SessionBar extends View {
       try { for (;;) { await watchFolder(routerDir()); this.readInfo(cx); } } catch {}
     });
     // A remote session's file can't be watched: read it while its pane is focused.
-    cx.timer.every(REMOTE_MS, (cx) => { const w = where(); if (splitTerminal(w.terminal).machine && isClaude(w.pane)) this.readInfo(cx); });
+    cx.timer.every(REMOTE_MS, (cx) => { if (away()) return; const w = where(); if (splitTerminal(w.terminal).machine && isClaude(w.pane)) this.readInfo(cx); });
     // Every machine's limits, and this computer's folder again in case its watch ended.
-    cx.timer.every(LIMITS_MS, (cx) => { this.readInfo(cx); this.readRemoteLimits(cx); });
+    cx.timer.every(LIMITS_MS, (cx) => { if (away()) { this.missed = true; return; } this.readInfo(cx); this.readRemoteLimits(cx); });
     this.readRemoteLimits(cx);
     // Every working Claude agent's speed, added up for the speed chip.
     cx.timer.every(TOTAL_MS, (cx) => this.readTotal(cx));
@@ -427,6 +431,7 @@ export default class SessionBar extends View {
 
   render(cx) {
     if (this.popup) return this.renderPopup();
+    if (this.missed && !away()) { this.missed = false; this.refresh(cx); this.readInfo(cx); this.readRemoteLimits(cx); }
     const t = theme(), w = where();
     const key = JSON.stringify([w.cwd, w.on]);
     if (key !== this.key) { this.key = key; this.git = null; this.refresh(cx); }

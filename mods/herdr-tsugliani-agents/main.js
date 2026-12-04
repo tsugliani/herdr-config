@@ -112,7 +112,8 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     this.core = {};
     cx.timer.every(30000, (cx) => cx.notify());
-    cx.timer.every(CORE_MS, (cx) => this.readCore(cx));
+    // Waits while the window is hidden (minimized, covered, another Space); render catches up.
+    cx.timer.every(CORE_MS, (cx) => { if (window()?.visible === false) this.missed = true; else this.readCore(cx); });
     this.readCore(cx);
   }
 
@@ -260,6 +261,7 @@ export default class Agents extends View {
   }
 
   render(cx) {
+    if (this.missed && window()?.visible !== false) { this.missed = false; this.readCore(cx); }
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();

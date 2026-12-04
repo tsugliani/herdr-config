@@ -22,6 +22,8 @@ import { KEY as LEGACY, place as placeIn, newFolder, rename as renameFolder, rem
 const NAME = "herdr-tsugliani-spaces";
 const CACHE = "herdr-tsugliani-spaces.cache"; // { "<machine>" | "": { version, value } }
 const POLL_MS = 4000;
+// The window is minimized, covered or on another Space (null during herdr-app check).
+const away = () => window()?.visible === false;
 const mkey = (m) => m ?? "";
 const cache = () => shared(CACHE) ?? {};
 const folders = () => Object.entries(cache()).flatMap(([k, c]) => fromDoc(c?.value, k || null));
@@ -145,12 +147,14 @@ export default class Spaces extends View {
     this.foldersFolded = new Set(JSON.parse(localStorage.getItem("folders.folded") ?? "[]"));
     this.migrating = new Set();
     this.poll(cx);
-    cx.timer.every(POLL_MS, (cx) => this.poll(cx));
+    // While the window is hidden, the cores, the machine list and git wait; render
+    // catches up when it shows again.
+    cx.timer.every(POLL_MS, (cx) => { if (away()) this.missed = true; else this.poll(cx); });
     this.refreshMachines(cx);
-    cx.timer.every(15000, cx => this.refreshMachines(cx));
+    cx.timer.every(15000, cx => { if (away()) this.missed = true; else this.refreshMachines(cx); });
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
-    cx.timer.every(250, (cx) => this.checkNew(cx));
+    cx.timer.every(250, (cx) => { if (!away()) this.checkNew(cx); });
   }
 
   checkNew(cx) {
@@ -187,7 +191,7 @@ export default class Spaces extends View {
       if (ready && this.ready[m.name] === false) for (const k of keys) if (JSON.parse(k)[0] === m.name) due.add(k);
       this.ready[m.name] = ready;
     }
-    if (window().active) {
+    if (window()?.active) {
       for (const k of keys) {
         const asks = this.git[k] || this.unsure.has(k);
         if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
@@ -705,8 +709,9 @@ export default class Spaces extends View {
       .child(div().text_color(tone(t, w.status)).child(glyph(w.status)));
   }
 
-  render() {
+  render(cx) {
     if (this.popup) return this.renderPopup();
+    if (this.missed && !away()) { this.missed = false; this.poll(cx); this.refreshMachines(cx); }
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];

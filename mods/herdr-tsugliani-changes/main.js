@@ -1,6 +1,8 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, run, setShared, shared } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, run, setShared, shared, window } from "herdr";
+// The window is minimized, covered or on another Space (null during herdr-app check).
+const away = () => window()?.visible === false;
 
 // Diff tabs this device opened, { token: tab id }: each closes itself once left unseen.
 // Same key and shape as herdr-tsugliani-diff's diff.js (TABS, registered), which can't be
@@ -123,7 +125,8 @@ export default class GitChanges extends View {
     this.search.on("change", (_e, cx) => { this.filter = this.search.value(); cx.notify(); });
     this.search.on("submit", (_e, cx) => { const first = this.shownRefs()[0]; if (first) this.choose(first, cx); });
     this.refresh(cx);
-    cx.timer.every(10000, (cx) => this.refresh(cx));
+    // Paused while the window is hidden (folder watches still refresh); caught up in render.
+    cx.timer.every(10000, (cx) => { if (away()) this.missed = true; else this.refresh(cx); });
   }
 
   watch(root, cx) {
@@ -477,7 +480,7 @@ export default class GitChanges extends View {
 
 
   render(cx) {
-    if (key() !== this.context) this.refresh(cx);
+    if (key() !== this.context || (this.missed && !away())) { this.missed = false; this.refresh(cx); }
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     const commits = this.mode === "history" && !this.selected;
