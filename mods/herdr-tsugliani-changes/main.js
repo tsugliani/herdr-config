@@ -344,13 +344,23 @@ export default class GitChanges extends View {
     this.refresh(cx, true); cx.notify();
   }
 
-  setMode(mode, cx) {
+  setMode(mode, cx, fromBack = false) {
     if (this.mode === mode) return;
+    if (!fromBack) (this.modes ??= []).push(this.mode);
     this.mode = mode; this.picking = null; this.selected = null; store.set("mode", mode);
     this.reset(cx);
   }
 
   openCommit(commit, cx) { this.selected = commit; this.reset(cx); }
+
+  // The mouse's back button, as in most apps: a menu open closes, an open commit goes
+  // back to the list, else the previous tab (Uncommitted / Branch / History).
+  back(cx) {
+    if (this.picking) { this.picking = null; cx.notify(); return; }
+    if (this.selected) { this.openCommit(null, cx); return; }
+    const prev = this.modes?.pop();
+    if (prev && prev !== this.mode) this.setMode(prev, cx, true);
+  }
 
   pickRef(which, cx) {
     if (this.picking === which) { this.picking = null; cx.notify(); return; }
@@ -517,6 +527,7 @@ export default class GitChanges extends View {
     const bare = props()?.bare === true;
     return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .on_mouse_down("back", (_e, cx) => this.back(cx))
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape" && this.picking) { this.picking = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); }

@@ -599,11 +599,26 @@ export default class Files extends View {
       .on_click((_e, cx) => act(cx)).child(svg(`mods/herdr-tsugliani-files/${iconName}.svg`).size(13));
   }
 
-  // Up one more folder (by 1), or back to the terminal's own (0).
+  // Up one more folder (by 1), or back to the terminal's own (0). Remembered for back().
   go(by, cx) {
     const p = place();
+    (this.trail ??= []).push({ raw: p.raw, n: p.n });
     if (by) ups.set(p.raw, p.n + 1); else ups.delete(p.raw);
     this.refresh(cx); cx.notify();
+  }
+
+  // The mouse's back button: undoes the last up / back-to-terminal here; with nothing to
+  // undo, up a folder (a browser's back to the parent).
+  back(cx) {
+    const p = place();
+    while (this.trail?.length) {
+      const last = this.trail.pop();
+      if (last.raw !== p.raw) continue; // from a folder the terminal has since left
+      if (last.n) ups.set(p.raw, last.n); else ups.delete(p.raw);
+      this.refresh(cx); cx.notify();
+      return;
+    }
+    if (this.root && this.root !== "/") { ups.set(p.raw, p.n + 1); this.refresh(cx); cx.notify(); }
   }
 
   render(cx) {
@@ -615,6 +630,7 @@ export default class Files extends View {
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .on_mouse_down("back", (_e, cx) => this.back(cx))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))

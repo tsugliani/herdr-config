@@ -62,6 +62,9 @@ The right panel's git view, with three tabs:
   uncommitted work.
 - *History*: the last 300 commits; open one to see its files and diffs.
 
+The mouse's back button closes an open branch menu, goes from an open commit
+back to the list, or else back to the tab you were on before.
+
 Files show as a folder tree or a flat list. The panel shows no diffs itself:
 clicking a file shows its diff in a preview tab, reused for the next click.
 **Open in tab ↗** opens the whole diff, every file, in a tab. Both kinds of tab
@@ -87,7 +90,8 @@ refuse (E37), so the panel takes them back to Normal mode with `visual` and the
 tab stays; other editors are never sent keys. File rows are a little
 tighter than folder rows. The ↰ button in the header goes up one folder
 (again for more); a second button then brings the tree back to the terminal's
-folder. Like the Changes panel's
+folder. The mouse's back button undoes the last of those, or with nothing to
+undo goes up a folder. Like the Changes panel's
 diffs, it is one preview tab per space, reused for the next click, and it
 closes itself after 2 minutes unseen. While it has the focus, the tree stays on
 the folder it was showing. From a shell:
