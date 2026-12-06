@@ -72,7 +72,11 @@ close themselves once left unseen for 2 minutes (see below).
 A clone of Herdr's Files panel. Files and folders get colour icons by type
 (Material Icon Theme, MIT, as in cybertron288's file-icons), and a click opens
 the file in a tab in the middle, not in the narrow panel: syntax highlighting,
-line numbers, your terminal font, a Reload button. Like the Changes panel's
+line numbers, your terminal font, a Reload button. Images show as images: SVG
+(with an Image / Source switch), PNG, JPEG, GIF, WebP and BMP, on a remote
+machine too (rasters up to 600 kB there). `image()` only reads from Herdr's own
+folder, so each is copied into `data/herdr-tsugliani-files/images/` first (the
+last 30 kept). Like the Changes panel's
 diffs, it is one preview tab per space, reused for the next click, and it
 closes itself after 2 minutes unseen. While it has the focus, the tree stays on
 the folder it was showing. From a shell:

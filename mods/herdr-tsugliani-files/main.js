@@ -9,7 +9,7 @@
 // shared(PREVIEW)[token]; { view, root, path, on? } a file tab opened on that file.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared, appHome, writeTextFile } from "herdr";
 import { icon } from "./icons.js";
 
 const MOD = "herdr-tsugliani-files";
@@ -46,6 +46,23 @@ function registered(tabs, all, token, tabId) {
 function publish(token, target) {
   const all = { ...(shared(PREVIEW) ?? {}), [token]: { ...target, n: Date.now() } };
   setShared(PREVIEW, Object.fromEntries(Object.entries(all).sort((a, b) => b[1].n - a[1].n).slice(0, 20)));
+}
+
+// Images: drawn with image(), which only reads from Herdr's own folder, so the file is
+// copied into CACHE first (a fresh name each time: the image loader caches by path).
+// Remote rasters come over as base64 in exec's output, so they're capped at RASTER_MAX.
+const CACHE = "data/herdr-tsugliani-files/images", RASTER_MAX = 600 * 1024, KEEP = 30;
+const RASTER = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
+const extOf = (path) => { const n = path.split("/").pop().toLowerCase(); return n.includes(".") ? n.split(".").pop() : ""; };
+
+// An SVG's own size: width/height, else its viewBox.
+function svgSize(text) {
+  const tag = /<svg\b[^>]*>/i.exec(text)?.[0] ?? "";
+  const num = (name) => { const m = new RegExp(`\\b${name}\\s*=\\s*["']\\s*([\\d.]+)(px)?\\s*["']`, "i").exec(tag); return m ? Number(m[1]) : null; };
+  let w = num("width"), h = num("height");
+  const vb = /viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(tag);
+  if ((!w || !h) && vb) { w = Number(vb[1]); h = Number(vb[2]); }
+  return w && h ? { w, h } : { w: 256, h: 256 };
 }
 
 // Dark or light, from the theme's background, for the icons' light variants.
@@ -346,10 +363,44 @@ export default class Files extends View {
     this.load(cx);
   }
 
+  // Copies the file into CACHE and returns its app-relative path. Old copies are pruned.
+  async cacheImage(text, gen) {
+    const { root, on, path } = this.target, src = under(root, path), ext = extOf(path);
+    const dir = `${appHome()}/${CACHE}`, name = `${Date.now().toString(36)}-${gen}.${ext}`, dst = `${dir}/${name}`;
+    await exec("sh", ["-c", 'mkdir -p "$1" && cd "$1" && ls -t | tail -n +$2 | while read -r f; do rm -f -- "$f"; done', "sh", dir, String(KEEP)]);
+    if (text != null) { await writeTextFile(dst, text, null); return `${CACHE}/${name}`; }
+    if (!on) {
+      const r = await exec("cp", ["--", src, dst]);
+      if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot copy the image");
+    } else {
+      const size = await exec("wc", ["-c", src], { on });
+      const bytes = Number(size.stdout.trim().split(/\s+/)[0]);
+      if (!(bytes <= RASTER_MAX)) throw new Error(`Images over ${RASTER_MAX / 1024} kB on another machine aren't shown`);
+      const b64 = await exec("base64", [src], { on });
+      if (b64.code !== 0) throw new Error(b64.stderr.trim() || "Cannot read the image");
+      const w = await exec("sh", ["-c", 'printf %s "$1" | base64 -d > "$2"', "sh", b64.stdout.replace(/\s+/g, ""), dst]);
+      if (w.code !== 0) throw new Error(w.stderr.trim() || "Cannot copy the image");
+    }
+    return `${CACHE}/${name}`;
+  }
+
   load(cx) {
-    const { root, on, path } = this.target, gen = ++this.gen;
-    this.code?.release(); this.code = null; this.fileError = null; this.size = null;
+    const { root, on, path } = this.target, gen = ++this.gen, ext = extOf(path);
+    this.code?.release(); this.code = null; this.fileError = null; this.size = null; this.picture = null;
     cx.notify();
+    if (RASTER.has(ext)) {
+      cx.spawn(async cx => {
+        try {
+          const file = await this.cacheImage(null, gen);
+          if (gen !== this.gen) return;
+          const dims = await exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", `${appHome()}/${file}`]).catch(() => null);
+          const w = Number(/pixelWidth:\s*(\d+)/.exec(dims?.stdout ?? "")?.[1]) || 512, h = Number(/pixelHeight:\s*(\d+)/.exec(dims?.stdout ?? "")?.[1]) || 512;
+          if (gen === this.gen) this.picture = { file, w, h, raster: true };
+        } catch (e) { if (gen === this.gen) this.fileError = String(e?.message ?? e); }
+        finally { cx.notify(); }
+      });
+      return;
+    }
     cx.spawn(async cx => {
       try {
         const text = await readTextFile(under(root, path), { on });
@@ -359,6 +410,10 @@ export default class Files extends View {
         const t = theme(), font = settings(), name = path.split("/").pop().toLowerCase();
         const ext = name.includes(".") ? name.split(".").pop() : name === "dockerfile" || name === "makefile" ? name : "txt";
         this.size = text.length; this.lines = text.split("\n").length;
+        if (ext === "svg") {
+          try { this.picture = { file: await this.cacheImage(text, gen), ...svgSize(text) }; } catch {}
+          if (gen !== this.gen) return;
+        }
         this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true, font_family: font.font_family, font_size: font.font_size,
           value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
           syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6,
@@ -384,17 +439,31 @@ export default class Files extends View {
   renderView(t) {
     const target = this.target, name = target?.path.split("/").pop() ?? "File";
     const folder = target ? under(target.root, target.path).split("/").slice(0, -1).join("/").replace(/^\/(Users|home)\/[^/]+/, "~") : "";
-    const info = this.code ? `${this.lines} lines · ${this.size >= 1024 ? `${(this.size / 1024).toFixed(1)} kB` : `${this.size} B`}` : "";
+    const pic = this.picture, showPic = Boolean(pic) && (pic.raster || this.svgMode !== "source");
+    const info = showPic ? `${Math.round(pic.w)} × ${Math.round(pic.h)}` + (this.size ? ` · ${this.size >= 1024 ? `${(this.size / 1024).toFixed(1)} kB` : `${this.size} B`}` : "")
+      : this.code ? `${this.lines} lines · ${this.size >= 1024 ? `${(this.size / 1024).toFixed(1)} kB` : `${this.size} B`}` : "";
+    // SVGs are drawn up to 1024 px (vectors stay sharp); rasters at their own size. Both shrink to fit.
+    const scale = pic && !pic.raster && Math.max(pic.w, pic.h) < 1024 ? 1024 / Math.max(pic.w, pic.h) : 1;
     return v_flex().id("file-view").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .child(h_flex().h(34).flex_none().px(14).gap(8).items_center().text_size(12.5).border_b(1).border_color(t.border)
         .when(Boolean(target), el => el.child(image(icon(target.path, false, false, isDark(t))).w(16).h(16).flex_none()))
         .child(div().flex_none().font_medium().child(name))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder + (target?.on ? ` · ${target.on}` : "")))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(info))
+        .when(Boolean(pic) && !pic?.raster, el => el.child(h_flex().flex_none().h(24).p(2).gap(2).rounded(6).bg(t.chrome)
+          .children([["image", "Image"], ["source", "Source"]].map(([id, label]) => {
+            const on = (this.svgMode ?? "image") === id;
+            return div().id(`svg-${id}`).h(20).px(8).flex().items_center().rounded(4).text_size(11.5).cursor_pointer()
+              .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted).hover(s => s.bg(t.hover))
+              .on_click((_e, cx) => { this.svgMode = id; cx.notify(); }).child(label);
+          }))))
         .child(h_flex().id("file-reload").size(24).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
           .text_color(t.muted).hover(s => s.bg(t.hover)).tooltip("Reload")
           .on_click((_e, cx) => { if (this.target) this.load(cx); }).child(svg("mods/herdr-tsugliani-files/refresh.svg").size(13))))
-      .child(this.code
+      .child(showPic
+        ? v_flex().id("file-image").flex_1().min_h(0).p(24).items_center().justify_center().overflow_hidden()
+          .child(image(pic.file).w(pic.w * scale).h(pic.h * scale).max_w_full().max_h_full().flex_shrink_1())
+        : this.code
         ? Editor.new(this.code).flex_1().min_h(0)
         : div().p(14).text_color(t.dim).child(this.fileError || (target ? "Loading file…" : "No file")));
   }
