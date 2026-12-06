@@ -9,10 +9,22 @@
 // shared(PREVIEW)[token]; { view, root, path, on? } a file tab opened on that file.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared, appHome, writeTextFile } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared, appHome, writeTextFile, openOverlay, closeOverlay } from "herdr";
 import { icon } from "./icons.js";
 
 const MOD = "herdr-tsugliani-files";
+// The right-click menu's "Open in tab", for the panel (only it keeps the preview tab).
+const ACTION = "herdr-tsugliani-files.action";
+
+// "Open in $EDITOR": a terminal tab in the file's folder running the user's editor. Through
+// their login shell, so $VISUAL / $EDITOR from their shell config count, on whichever
+// machine the space is on; with neither set: vim, nvim, then vi.
+const EDITOR_SCRIPT = 'e="${VISUAL:-${EDITOR:-}}"; if [ -z "$e" ]; then for c in vim nvim vi; do command -v "$c" >/dev/null 2>&1 && { e=$c; break; }; done; fi; exec $e "$1"';
+function openInEditor({ root, path }) {
+  const file = under(root, path), dir = file.split("/").slice(0, -1).join("/") || "/";
+  run("tab.new", { name: path.split("/").pop(), folder: dir,
+    argv: ["sh", "-c", `exec "\${SHELL:-/bin/sh}" -ilc '${EDITOR_SCRIPT}' sh "$1"`, "sh", file] });
+}
 const PREVIEW = "herdr-tsugliani-files.preview", TABS = "herdr-tsugliani-files.tabs";
 const CLOSE_AFTER_MS = 2 * 60000, NEW_TAB_MS = 10000, NEW_TAB_STEP = 200;
 
@@ -158,6 +170,7 @@ async function directory(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
+    if (props()?.menu) return;
     const view = props()?.view;
     if (view) {
       // A file tab: follows the panel's picks, closes itself once left unseen.
@@ -174,6 +187,11 @@ export default class Files extends View {
   }
 
   refreshIfDue(cx) {
+    const act = shared(ACTION);
+    if (act && act.n !== this.acted && act.space === spaces().find(s => s.active)?.id && act.root === this.root) {
+      this.acted = act.n;
+      this.pick(act.path, cx);
+    }
     const active = window()?.active !== false, context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
@@ -474,9 +492,11 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
       const picked = !entry.dir && this.open === path;
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 16).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+      out.push(h_flex().id(`file-${path}`).h(entry.dir ? 28 : 22).flex_none().pl(8 + depth * 16).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .when(picked, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.pick(path, cx))
+        .when(!entry.dir, el => el.on_mouse_down("right", () => openOverlay({ mod: MOD, kind: "popup", width: 210, height: 3 * 30 + 14,
+          props: { menu: { root: this.root, on: this.on ?? null, path, space: spaces().find(s => s.active)?.id ?? null } } })))
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(image(icon(path, entry.dir, open, dark)).w(16).h(16).flex_none())
         .child(div().flex_1().min_w(0).truncate().child(entry.name))
@@ -486,8 +506,20 @@ export default class Files extends View {
     return out;
   }
 
+  // The same look as the spaces list's folder menu (Herdr's own menus).
+  renderMenu(t, m) {
+    const close = () => closeOverlay(props().overlay);
+    const item = (id, label, act) => h_flex().id(id).h(30).px(10).items_center().rounded(6).text_size(12.5)
+      .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => { Promise.resolve(act()).finally(close); }).child(label);
+    return v_flex().id("file-menu").size_full().p(5).gap(2).bg(t.popover)
+      .child(item("fm-editor", "Open in $EDITOR", () => openInEditor(m)))
+      .child(item("fm-tab", "Open in tab", () => setShared(ACTION, { ...m, n: Date.now() })))
+      .child(item("fm-copy", "Copy path", () => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", under(m.root, m.path)])));
+  }
+
   render(cx) {
     const t = theme();
+    if (props()?.menu) return this.renderMenu(t, props().menu);
     if (this.view) return this.renderView(t);
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);

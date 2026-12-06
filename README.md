@@ -76,7 +76,12 @@ line numbers, your terminal font, a Reload button. Images show as images: SVG
 (with an Image / Source switch), PNG, JPEG, GIF, WebP and BMP, on a remote
 machine too (rasters up to 600 kB there). `image()` only reads from Herdr's own
 folder, so each is copied into `data/herdr-tsugliani-files/images/` first (the
-last 30 kept). Like the Changes panel's
+last 30 kept).
+
+Right-click a file for **Open in $EDITOR** (a terminal tab in the file's
+folder, running `$VISUAL` or `$EDITOR` from your login shell on that machine,
+else vim, nvim or vi), **Open in tab** and **Copy path**. File rows are a little
+tighter than folder rows. Like the Changes panel's
 diffs, it is one preview tab per space, reused for the next click, and it
 closes itself after 2 minutes unseen. While it has the focus, the tree stays on
 the folder it was showing. From a shell:
