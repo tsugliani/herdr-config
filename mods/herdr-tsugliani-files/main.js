@@ -158,15 +158,22 @@ function location() {
   lastAt.set(space?.id, at);
   return at;
 }
-// Levels gone up from a place (its location's JSON -> n), with the header's up button.
-const ups = new Map();
-const upFrom = (path, n) => { let p = path; for (let i = 0; i < n && p && p !== "/"; i++) p = p.replace(/\/[^/]*\/?$/, "") || "/"; return p; };
-// The folder the tree shows: the focused terminal's, or above it.
-function place() {
-  const at = location(), raw = JSON.stringify(at), n = ups.get(raw) ?? 0;
-  return { ...at, cwd: at.cwd ? upFrom(at.cwd, n) : at.cwd, raw, n };
+// The tree's top folder when it isn't the focused terminal's own: per place (its
+// location's JSON -> path), set by the up button and by double-clicking a folder.
+const roots = new Map();
+// The header's folder: ~ for home, and only its last two folders when deeper.
+function shortPath(path) {
+  if (!path) return "";
+  const p = path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~"), parts = p.split("/").filter(Boolean);
+  return parts.length <= 3 ? (p.startsWith("/") ? "/" : "") + parts.join("/") || "/" : `…/${parts.slice(-2).join("/")}`;
 }
-const key = () => { const p = place(); return JSON.stringify([p.raw, p.n]); };
+const parentOf = (path) => path.replace(/\/[^/]*\/?$/, "") || "/";
+// The folder the tree shows: the focused terminal's, or the one chosen there.
+function place() {
+  const at = location(), raw = JSON.stringify(at), chosen = roots.get(raw) ?? null;
+  return { ...at, cwd: chosen ?? at.cwd, raw, chosen };
+}
+const key = () => { const p = place(); return JSON.stringify([p.raw, p.chosen]); };
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
@@ -570,7 +577,8 @@ export default class Files extends View {
       const picked = !entry.dir && this.open === path;
       out.push(h_flex().id(`file-${path}`).h(entry.dir ? 28 : 22).flex_none().pl(8 + depth * 16).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .when(picked, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.pick(path, cx))
+        // A folder: open or close it; double-click: make it the top of the tree.
+        .on_click((e, cx) => entry.dir ? (e.click_count === 2 ? this.goTo(under(this.root, path), cx) : this.toggle(path, cx)) : this.pick(path, cx))
         .when(!entry.dir, el => el.on_mouse_down("right", () => openOverlay({ mod: MOD, kind: "popup", width: 210, height: 3 * 30 + 14,
           props: { menu: { root: this.root, on: this.on ?? null, path, space: spaces().find(s => s.active)?.id ?? null } } })))
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
@@ -599,26 +607,25 @@ export default class Files extends View {
       .on_click((_e, cx) => act(cx)).child(svg(`mods/herdr-tsugliani-files/${iconName}.svg`).size(13));
   }
 
-  // Up one more folder (by 1), or back to the terminal's own (0). Remembered for back().
-  go(by, cx) {
+  // Shows `folder` at the top of the tree (null: the terminal's own). Remembered for back().
+  goTo(folder, cx, remember = true) {
     const p = place();
-    (this.trail ??= []).push({ raw: p.raw, n: p.n });
-    if (by) ups.set(p.raw, p.n + 1); else ups.delete(p.raw);
+    if (remember) (this.trail ??= []).push({ raw: p.raw, chosen: p.chosen });
+    // The terminal's own folder needs no entry.
+    if (!folder || folder === JSON.parse(p.raw).cwd) roots.delete(p.raw); else roots.set(p.raw, folder);
     this.refresh(cx); cx.notify();
   }
 
-  // The mouse's back button: undoes the last up / back-to-terminal here; with nothing to
-  // undo, up a folder (a browser's back to the parent).
+  // The mouse's back button: undoes the last move here (up, double-click, back to the
+  // terminal's folder); with nothing to undo, up a folder.
   back(cx) {
     const p = place();
     while (this.trail?.length) {
       const last = this.trail.pop();
       if (last.raw !== p.raw) continue; // from a folder the terminal has since left
-      if (last.n) ups.set(p.raw, last.n); else ups.delete(p.raw);
-      this.refresh(cx); cx.notify();
-      return;
+      return this.goTo(last.chosen, cx, false);
     }
-    if (this.root && this.root !== "/") { ups.set(p.raw, p.n + 1); this.refresh(cx); cx.notify(); }
+    if (this.root && this.root !== "/") this.goTo(parentOf(this.root), cx, false);
   }
 
   render(cx) {
@@ -636,9 +643,9 @@ export default class Files extends View {
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
         .child(div().id("files-root").flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim)
-          .when(Boolean(this.root), el => el.tooltip(this.root)).child(this.root === "/" ? "/" : this.root?.split(/[\\/]/).pop() ?? ""))
-        .when(Boolean(this.root) && this.root !== "/", el => el.child(this.headerButton(t, "files-up", "up", "Up one folder", (cx) => this.go(1, cx))))
-        .when(place().n > 0, el => el.child(this.headerButton(t, "files-back", "back", "Back to the terminal's folder", (cx) => this.go(0, cx)))))
+          .when(Boolean(this.root), el => el.tooltip(this.root)).child(shortPath(this.root)))
+        .when(Boolean(this.root) && this.root !== "/", el => el.child(this.headerButton(t, "files-up", "up", "Up one folder", (cx) => this.goTo(parentOf(this.root), cx))))
+        .when(Boolean(place().chosen), el => el.child(this.headerButton(t, "files-back", "back", "Back to the terminal's folder", (cx) => this.goTo(null, cx)))))
       .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total"))));

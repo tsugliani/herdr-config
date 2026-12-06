@@ -88,10 +88,12 @@ when the editor quits, and, like the diff tabs, after 2 minutes unseen: for vim
 and nvim, by pressing `Esc gQ q Enter` as you would. With unsaved changes they
 refuse (E37), so the panel takes them back to Normal mode with `visual` and the
 tab stays; other editors are never sent keys. File rows are a little
-tighter than folder rows. The ↰ button in the header goes up one folder
-(again for more); a second button then brings the tree back to the terminal's
-folder. The mouse's back button undoes the last of those, or with nothing to
-undo goes up a folder. Like the Changes panel's
+tighter than folder rows. Double-click a folder to make it the top of the
+tree; the ↰ button in the header goes up one folder. Once the tree isn't on the
+terminal's folder, a second button brings it back. The mouse's back button
+undoes the last of these moves, or with nothing to undo goes up a folder. The
+header shows where the tree is (`~/git/herdr-config`, or the last two folders
+when deeper; hover for the full path). Like the Changes panel's
 diffs, it is one preview tab per space, reused for the next click, and it
 closes itself after 2 minutes unseen. While it has the focus, the tree stays on
 the folder it was showing. From a shell:
