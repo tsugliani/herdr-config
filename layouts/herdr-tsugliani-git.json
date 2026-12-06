@@ -6,6 +6,7 @@
   },
   "preview": "layouts/herdr-tsugliani-git.svg",
   "type": "row",
+  "link_handlers": ["herdr-tsugliani-links"],
   "options": {
     "pane_gaps": {
       "kind": "choice",
