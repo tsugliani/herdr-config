@@ -10,7 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions, setBadge } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -127,9 +127,21 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     this.core = {};
     cx.timer.every(30000, (cx) => cx.notify());
+    // The Dock badge: agents waiting on you (blocked, or done and not looked at yet).
+    // Its own cheap timer, so it keeps counting while the sidebar is hidden and
+    // while Herdr is in the background, which is when the badge matters.
+    if (!checking()) { this.badgeTick(); cx.timer.every(2000, () => this.badgeTick()); }
     // Waits while the window is hidden (minimized, covered, another Space); render catches up.
     cx.timer.every(CORE_MS, (cx) => { if (window()?.visible === false) this.missed = true; else this.readCore(cx); });
     this.readCore(cx);
+  }
+
+  badgeTick() {
+    const waiting = agents().filter((a) => a.status === "blocked" || a.status === "done").length;
+    const text = waiting ? String(waiting) : null;
+    if (text === this.badge) return;
+    this.badge = text;
+    setBadge(text);
   }
 
   readCore(cx) {
