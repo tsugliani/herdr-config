@@ -80,7 +80,11 @@ last 30 kept).
 
 Right-click a file for **Open in $EDITOR** (a terminal tab in the tree's
 folder, so the tree stays where it is, running `$VISUAL` or `$EDITOR` from your login shell on that machine,
-else vim, nvim or vi), **Open in tab** and **Copy path**. File rows are a little
+else vim, nvim or vi), **Open in tab** and **Copy path**. An editor tab closes
+when the editor quits, and, like the diff tabs, after 2 minutes unseen: for vim
+and nvim, by pressing `Esc gQ q Enter` as you would. With unsaved changes they
+refuse (E37), so the panel takes them back to Normal mode with `visual` and the
+tab stays; other editors are never sent keys. File rows are a little
 tighter than folder rows. The ↰ button in the header goes up one folder
 (again for more); a second button then brings the tree back to the terminal's
 folder. Like the Changes panel's
@@ -313,10 +317,31 @@ Catppuccin Mocha theme. Push it to a public GitHub repo and add the topic
 Built on other people's work:
 
 - **[Herdr](https://herdr.dev)**: the layout starts from Herdr's `main` layout
-  (0.1.13). `herdr-tsugliani-changes`, `-spaces`, `-agents` and `-tabs` are
-  clones of Herdr's shipped `changes`, `spaces`, `agents` and `tabs` mods, and
-  `herdr-tsugliani-brand` and `-footer` are split from its `workspace-chrome`
-  mod (all 0.1.13). Each mod's `mod.json` records what it was cloned from.
+  (0.1.13), with the 0.1.19 sheet look and Settings › Look options brought over
+  from its later `main`, and its `sheet-pane` header mod used as shipped.
+  `herdr-tsugliani-changes`, `-spaces`, `-agents` and `-tabs` are clones of
+  Herdr's shipped `changes`, `spaces`, `agents` and `tabs` mods (0.1.13, with
+  the fixes of 0.1.20 merged in), `herdr-tsugliani-files` of `files` (0.1.20),
+  and `herdr-tsugliani-machine-add` of `machine-add`. `herdr-tsugliani-brand`
+  and `-footer` are split from its `workspace-chrome` mod (0.1.13). The tab
+  bar's curved tab feet (`foot-left.svg`, `foot-right.svg`) come from Herdr's
+  `sheet-tabs` mod. Each mod's `mod.json` records what it was cloned from.
+- **[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme)**
+  (MIT, © Material Extensions): the file and folder icons of the Files panel
+  and its file tabs.
+- **[cybertron288/herdr-mods](https://github.com/cybertron288/herdr-mods/tree/main/file-icons)**
+  `file-icons` (MIT): how the Files panel picks an icon for a path, and the
+  icon table it reads.
+- **[Srv-02/herdr-filerpro](https://github.com/Srv-02/herdr-filerpro)** (Filer
+  Pro, MIT, © Michael Mayer): the Files panel's icon lookup and table are taken
+  from its copy of file-icons; its image preview gave the idea for SVGs and
+  images in the file tab; and it brought the Lucide glyphs below.
+- **[Lucide](https://github.com/lucide-icons/lucide)** (ISC; glyphs from
+  [Feather](https://github.com/feathericons/feather), MIT): the Files panel's
+  reload, up and back buttons.
+
+  `mods/herdr-tsugliani-files/THIRD_PARTY_NOTICES.md` has the full licence texts
+  for these four.
 - **[cybertron288/herdr-mods](https://github.com/cybertron288/herdr-mods/tree/main/session-bar)**:
   `herdr-tsugliani-session-bar` is its `session-bar` mod (at `34e7c33`, MIT,
   its `LICENSE` kept in the mod folder), renamed and extended with the Claude

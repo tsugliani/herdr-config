@@ -1,32 +1,50 @@
-// herdr-tsugliani-files: Herdr's Files panel (0.1.20), with two changes:
+// herdr-tsugliani-files: Herdr's Files panel (0.1.20), with these changes:
 // - A click opens the file in a tab in the middle, not in the 368 px panel: the space's
 //   preview tab, reused for the next click (like the Changes panel's diffs). It closes
 //   itself after CLOSE_AFTER_MS unseen, on the device that opened it. While it has the
 //   focus, the tree stays on the folder it showed (a mod pane has no folder of its own).
 // - File and folder icons from Material Icon Theme (MIT), looked up as in file-icons by
-//   cybertron288 (MIT; see icons.js and the LICENSE files).
+//   cybertron288 (MIT), by way of Filer Pro (MIT). See THIRD_PARTY_NOTICES.md.
+// - SVGs and images drawn in the file tab; a right-click menu (Open in $EDITOR, Open in
+//   tab, Copy path); an up-a-folder button; editor tabs closed when idle (see below).
 // props: { bare? } the panel; { view: token } a file tab, showing what the panel last put in
 // shared(PREVIEW)[token]; { view, root, path, on? } a file tab opened on that file.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared, appHome, writeTextFile, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared, appHome, writeTextFile, openOverlay, closeOverlay, hc, terminals, notify } from "herdr";
 import { icon } from "./icons.js";
 
 const MOD = "herdr-tsugliani-files";
 // The right-click menu's "Open in tab", for the panel (only it keeps the preview tab).
 const ACTION = "herdr-tsugliani-files.action";
 
-// "Open in $EDITOR": a terminal tab running the user's editor. Through
-// their login shell, so $VISUAL / $EDITOR from their shell config count, on whichever
-// machine the space is on; with neither set: vim, nvim, then vi.
-const EDITOR_SCRIPT = 'e="${VISUAL:-${EDITOR:-}}"; if [ -z "$e" ]; then for c in vim nvim vi; do command -v "$c" >/dev/null 2>&1 && { e=$c; break; }; done; fi; exec $e "$1"';
-// It starts in the tree's own folder (root), not the file's: the tree follows the focused
-// terminal's folder, so it stays where it is.
-function openInEditor({ root, path }) {
+// "Open in $EDITOR": the user's editor in a tab, through their login shell so $VISUAL /
+// $EDITOR from their shell config count, on whichever machine the space is on; with
+// neither set: vim, nvim, then vi. herdr-core runs it (hc run) and Herdr gives that
+// terminal a tab (terminal.keep): tab.new would wrap it in a shell that stays after the
+// editor quits. It starts in the tree's own folder (root), not the file's: the tree follows
+// the focused terminal's folder, so it stays where it is.
+const PICK_EDITOR = 'e="${VISUAL:-${EDITOR:-}}"; if [ -z "$e" ]; then for c in vim nvim vi; do command -v "$c" >/dev/null 2>&1 && { e=$c; break; }; done; fi';
+const viaShell = (script) => `exec "\${SHELL:-/bin/sh}" -ilc '${script}' sh "$1"`;
+async function openInEditor({ root, on, path }) {
   const file = under(root, path);
-  run("tab.new", { name: path.split("/").pop(), folder: root,
-    argv: ["sh", "-c", `exec "\${SHELL:-/bin/sh}" -ilc '${EDITOR_SCRIPT}' sh "$1"`, "sh", file] });
+  // Which editor, for the auto-close below (the last line: a login shell may print first).
+  const which = await exec("sh", ["-c", viaShell(`${PICK_EDITOR}; printf "\\n%s\\n" "$e"`), "sh", file], { on, timeout: 15000 }).catch(() => null);
+  const editor = (which?.stdout.trim().split("\n").pop() ?? "").split(/\s+/)[0].split("/").pop();
+  const r = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", root, ...(on ? ["--on", on] : []), "--",
+    "sh", "-c", viaShell(`${PICK_EDITOR}; exec $e "$1"`), "sh", file]);
+  const term = JSON.parse(r.stdout || "{}").address;
+  if (!term) throw new Error(r.stderr || r.stdout || "hc run failed");
+  return { term, editor };
 }
+
+// Editor tabs close like the file tab, after CLOSE_AFTER_MS unseen, but only by asking the
+// editor to quit as a person would: Esc, gQ (Ex mode, letters only: hc keys has no ":"),
+// q, Enter. vim and nvim refuse with unsaved changes (E37); then "visual" takes them back
+// to Normal mode and the tab stays, to be asked again after the next unseen stretch.
+// Other editors aren't sent keys (they'd type them): their tabs stay open until they quit.
+const VIMS = new Set(["vim", "nvim", "vi"]);
+const QUIT_KEYS = ["esc", "g", "shift+q", "q", "enter"], BACK_KEYS = ["v", "i", "s", "u", "a", "l", "enter"];
 const PREVIEW = "herdr-tsugliani-files.preview", TABS = "herdr-tsugliani-files.tabs";
 const CLOSE_AFTER_MS = 2 * 60000, NEW_TAB_MS = 10000, NEW_TAB_STEP = 200;
 
@@ -194,13 +212,16 @@ export default class Files extends View {
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
+    // Editor tabs this panel opened: tab id -> { term, seen } (kept across reloads).
+    try { this.editors = JSON.parse(localStorage.getItem("editors") ?? "{}") ?? {}; } catch { this.editors = {}; }
+    cx.timer.every(15000, cx => this.closeIdleEditors(cx));
   }
 
   refreshIfDue(cx) {
     const act = shared(ACTION);
     if (act && act.n !== this.acted && act.space === spaces().find(s => s.active)?.id && act.root === this.root) {
       this.acted = act.n;
-      this.pick(act.path, cx);
+      if (act.kind === "editor") this.edit(act, cx); else this.pick(act.path, cx);
     }
     const active = window()?.active !== false, context = this.context;
     const refocused = active && this.windowActive === false;
@@ -376,6 +397,51 @@ export default class Files extends View {
     cx.notify();
   }
 
+  edit(m, cx) {
+    const space = spaces().find(s => s.active);
+    if (!space) return;
+    const before = new Set(space.tabs.map(t => t.id)), name = m.path.split("/").pop();
+    cx.spawn(async cx => {
+      try {
+        const { term, editor } = await openInEditor(m);
+        // The app learns of a new core terminal a moment later: ask until its tab is there.
+        for (let i = 0; i < 20; i++) {
+          if (spaces().find(s => s.id === space.id)?.tabs.some(t => !before.has(t.id))) break;
+          try { run("terminal.keep", { terminal: term, place: "tab" }); } catch {}
+          await cx.sleep(300);
+        }
+        whenNewTab(cx, space.id, before, tab => {
+          run("tab.rename", { id: tab, name });
+          this.editors[tab] = { term, editor, seen: Date.now() };
+          this.saveEditors();
+        });
+      } catch (e) { notify({ title: "Couldn't open the editor", body: String(e?.message ?? e), level: "error" }); }
+    });
+  }
+
+  saveEditors() { localStorage.setItem("editors", JSON.stringify(this.editors)); }
+
+  closeIdleEditors(cx) {
+    const all = spaces(), now = Date.now();
+    const live = (term) => { const t = terminals().find(t => t.address === term || term.endsWith(`/${t.address}`)); return Boolean(t) && (!t.state || t.state === "live"); };
+    for (const [tab, e] of Object.entries(this.editors)) {
+      const verdict = idleVerdict(all, tab, e.seen, now);
+      if (verdict === "gone") { delete this.editors[tab]; continue; }
+      // The editor quit (Herdr removes its tab then; this covers the rest).
+      if (!live(e.term)) { run("tab.close", { id: tab }); delete this.editors[tab]; continue; }
+      if (verdict === "seen") e.seen = now;
+      if (verdict !== "close" || !VIMS.has(e.editor)) continue;
+      e.seen = now; // asked once per unseen stretch
+      cx.spawn(async cx => {
+        await hc(["keys", e.term, ...QUIT_KEYS]).catch(() => null);
+        await cx.sleep(1500);
+        if (!live(e.term)) { run("tab.close", { id: tab }); delete this.editors[tab]; this.saveEditors(); return; }
+        await hc(["keys", e.term, ...BACK_KEYS]).catch(() => null); // refused: unsaved changes
+      });
+    }
+    this.saveEditors();
+  }
+
   // A file tab: shows the file the panel picked last for it.
   follow(cx) {
     // Opened with a file in its props (from a shell: tab.new with props {view, root, path, on?}).
@@ -522,7 +588,7 @@ export default class Files extends View {
     const item = (id, label, act) => h_flex().id(id).h(30).px(10).items_center().rounded(6).text_size(12.5)
       .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => { Promise.resolve(act()).finally(close); }).child(label);
     return v_flex().id("file-menu").size_full().p(5).gap(2).bg(t.popover)
-      .child(item("fm-editor", "Open in $EDITOR", () => openInEditor(m)))
+      .child(item("fm-editor", "Open in $EDITOR", () => setShared(ACTION, { ...m, kind: "editor", n: Date.now() })))
       .child(item("fm-tab", "Open in tab", () => setShared(ACTION, { ...m, n: Date.now() })))
       .child(item("fm-copy", "Copy path", () => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", under(m.root, m.path)])));
   }
