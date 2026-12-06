@@ -39,7 +39,7 @@ and agents:
   takes the program's colour in a full-screen app. Pane headers (Herdr's
   `sheet-pane`) show the program, the folder and the branch. Panes you're not
   in fade slightly (`veil`).
-- **Right panel** (368 px, hidden until you open it, inside the sheet): Herdr's own Files panel,
+- **Right panel** (368 px, hidden until you open it, inside the sheet): the Files panel
   or the Changes panel below. The **Files** and **Changes** buttons in the tab
   bar switch between them. **Toggle right panel** in the command palette shows or hides it.
 - **Settings › Look** lists the layout's options, the same four as Herdr's own
@@ -66,6 +66,17 @@ Files show as a folder tree or a flat list. The panel shows no diffs itself:
 clicking a file shows its diff in a preview tab, reused for the next click.
 **Open in tab ↗** opens the whole diff, every file, in a tab. Both kinds of tab
 close themselves once left unseen for 2 minutes (see below).
+
+#### `herdr-tsugliani-files`: Files panel
+
+A clone of Herdr's Files panel. Files and folders get colour icons by type
+(Material Icon Theme, MIT, as in cybertron288's file-icons), and a click opens
+the file in a tab in the middle, not in the narrow panel: syntax highlighting,
+line numbers, your terminal font, a Reload button. Like the Changes panel's
+diffs, it is one preview tab per space, reused for the next click, and it
+closes itself after 2 minutes unseen. While it has the focus, the tree stays on
+the folder it was showing. From a shell:
+`herdr-app do tab.new '{"mod":"herdr-tsugliani-files","props":{"view":"x","root":"/path/to/repo","path":"README.md"}}'`.
 
 #### `herdr-tsugliani-diff`: diff tabs
 
