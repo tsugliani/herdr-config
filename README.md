@@ -41,7 +41,7 @@ and agents:
   in fade slightly (`veil`).
 - **Right panel** (368 px, hidden until you open it, inside the sheet): Herdr's own Files panel,
   or the Changes panel below. The **Files** and **Changes** buttons in the tab
-  bar switch between them.
+  bar switch between them. **Toggle right panel** in the command palette shows or hides it.
 - **Settings › Look** lists the layout's options, the same four as Herdr's own
   layout: *Pane gaps* (cards with a gap between panes, instead of 1 px lines),
   *Sidebar button* (fold to the rail, or hide; `cmd-b` or the tab bar's
@@ -107,6 +107,10 @@ name and cut short. Agents idle for two hours (not pinned, not the one you're
 on) move to an **Inactive** section at the bottom, faded and folded until you
 open it; any activity brings them back.
 
+It also puts a **badge on the Dock icon**: how many agents are waiting on you
+(blocked, or done and not looked at yet). The count is updated every 2 s,
+including while the sidebar is hidden or Herdr is in the background.
+
 #### `herdr-tsugliani-tabs`: tab bar
 
 A clone of Herdr's tab bar that shows when a shell tab is running a command: a
@@ -147,7 +151,7 @@ speed; a reading older than 15 minutes is dimmed. The card also has a
 sparkline of the total tok/s across every working agent over the last 30
 minutes, one bar per 30 seconds. It shows the peak and the average; hover a bar
 for its value. The history survives a mod reload, and there are gaps where Herdr
-wasn't running.
+wasn't running. **Reset tok/s history** in the command palette clears it.
 
 No plugin: Claude Code's own status line feeds it. `./herdr.sh install` points
 `statusLine` in `~/.claude/settings.json` at the mod's `claude-statusline.sh`
@@ -177,7 +181,19 @@ the ssh config hosts. Leave it empty to log in as the `User` from
 `~/.ssh/config`, or type a user to add `user@host` instead. That way you can add
 the same host once for each user. If a machine with the host's name already
 exists, the new one is called `<host>-<user>`. You can also type `user@host` in
-the field at the bottom.
+the field at the bottom. The command palette has it too: **Add a machine…**.
+
+#### `herdr-tsugliani-links`: localhost links from remote machines
+
+A link handler with no view. Cmd-click a `localhost`, `127.0.0.1`, `0.0.0.0`
+or `[::1]` link printed in a remote machine's terminal (a dev server on
+zboxdev, say), and it opens on this Mac through an SSH tunnel to that machine,
+instead of this Mac's own localhost, where nothing is listening. The local port
+is the remote one if it's free (ports under 1024 use 8000 + port), otherwise the
+next free one. A toast says which port when a tunnel opens. Tunnels are plain
+`ssh -f -N -L` processes, so they stay up and get reused on the next click.
+**Close port tunnels** in the command palette ends them all. Links in local
+terminals open as usual. The layout's `link_handlers` turns the handler on.
 
 #### `herdr-tsugliani-tiger` and `herdr-tsugliani-octopus`: pixel-art creatures
 
@@ -198,7 +214,10 @@ switches to it, and Settings > Look picks another.
 ### Keys: `keys.json`
 
 The whole keymap in one file, to read and change: Herdr's default keys, plus
-`alt-shift-\` (split right) and `alt--` (split down). `global` keys work
+`alt-shift-\` (split right), `alt--` (split down), `cmd-alt-1`…`9` (jump to the
+n-th agent, in the agents list's order) and `ctrl-cmd-arrows` (resize the
+focused pane by moving its nearest border 40 px; next to `cmd-alt-arrows`, which
+moves focus, and `cmd-alt-shift-arrows`, which swaps panes). `global` keys work
 everywhere; `terminal` keys only while a terminal has focus. Each maps a key
 to a Herdr command (`herdr-app commands` lists them), or `send:<text>` to type
 into the terminal.
