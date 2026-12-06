@@ -24,7 +24,7 @@
 // github.com/nozikov/herdr-usage-limits (MIT).
 import { View, div, svg } from "gpui-kit";
 import { HoverCard, v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, agents, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines, checking, window } from "herdr";
+import { spaces, panes, focused, agents, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines, checking, window, nextCommand } from "herdr";
 import { modelName, windowLabel, meterView, ago, isStale, speedView, totalSpeed, addSample, sparkline, SPARK_BUCKETS, SPARK_BUCKET_MS } from "./usage.js";
 
 const NAME = "herdr-tsugliani-session-bar";
@@ -135,6 +135,20 @@ export default class SessionBar extends View {
     // Ticks, times to reset and staleness move with the clock.
     cx.timer.every(60000, (cx) => { if (!away()) cx.notify(); });
     this.watchInfo(cx);
+    // Palette commands (mod.json "palette").
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "reset_speed") { this.speedHistory = []; localStorage.removeItem(SPARK_KEY); cx.notify(); }
+        if (c === "close_tunnels") this.closeTunnels();
+      }
+    });
+  }
+
+  // The SSH tunnels herdr-tsugliani-links opened for remote localhost links.
+  async closeTunnels() {
+    const r = await exec("pkill", ["-f", "--", "^ssh -f -N -o ExitOnForwardFailure=yes"]).catch(() => null);
+    notify({ title: r?.code === 0 ? "Closed the port tunnels" : "No port tunnels were open", level: "info", timeout: 3000 });
   }
 
   // ── git ──────────────────────────────────────────────────────────────────────────────

@@ -1,1 +1,22 @@
-{ "place": "none", "title": "Add a machine", "overlay": { "kind": "dialog", "width": 560 }, "cloned_from": { "name": "machine-add" } }
+{
+  "place": "none",
+  "title": "Add a machine",
+  "overlay": {
+    "kind": "dialog",
+    "width": 560
+  },
+  "cloned_from": {
+    "name": "machine-add"
+  },
+  "palette": [
+    {
+      "title": "Add a machine…",
+      "command": "mod.open",
+      "args": {
+        "name": "herdr-tsugliani-machine-add"
+      },
+      "group": "Machines",
+      "words": "ssh remote host user connect"
+    }
+  ]
+}

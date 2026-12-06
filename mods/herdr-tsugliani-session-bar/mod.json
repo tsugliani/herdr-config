@@ -1,1 +1,17 @@
-{ "place": "none" }
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Reset tok/s history",
+      "command": "herdr-tsugliani-session-bar.reset_speed",
+      "group": "Session bar",
+      "words": "sparkline speed tokens"
+    },
+    {
+      "title": "Close port tunnels",
+      "command": "herdr-tsugliani-session-bar.close_tunnels",
+      "group": "Remote links",
+      "words": "ssh localhost forward"
+    }
+  ]
+}
