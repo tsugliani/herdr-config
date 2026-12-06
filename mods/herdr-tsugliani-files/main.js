@@ -16,13 +16,15 @@ const MOD = "herdr-tsugliani-files";
 // The right-click menu's "Open in tab", for the panel (only it keeps the preview tab).
 const ACTION = "herdr-tsugliani-files.action";
 
-// "Open in $EDITOR": a terminal tab in the file's folder running the user's editor. Through
+// "Open in $EDITOR": a terminal tab running the user's editor. Through
 // their login shell, so $VISUAL / $EDITOR from their shell config count, on whichever
 // machine the space is on; with neither set: vim, nvim, then vi.
 const EDITOR_SCRIPT = 'e="${VISUAL:-${EDITOR:-}}"; if [ -z "$e" ]; then for c in vim nvim vi; do command -v "$c" >/dev/null 2>&1 && { e=$c; break; }; done; fi; exec $e "$1"';
+// It starts in the tree's own folder (root), not the file's: the tree follows the focused
+// terminal's folder, so it stays where it is.
 function openInEditor({ root, path }) {
-  const file = under(root, path), dir = file.split("/").slice(0, -1).join("/") || "/";
-  run("tab.new", { name: path.split("/").pop(), folder: dir,
+  const file = under(root, path);
+  run("tab.new", { name: path.split("/").pop(), folder: root,
     argv: ["sh", "-c", `exec "\${SHELL:-/bin/sh}" -ilc '${EDITOR_SCRIPT}' sh "$1"`, "sh", file] });
 }
 const PREVIEW = "herdr-tsugliani-files.preview", TABS = "herdr-tsugliani-files.tabs";
@@ -138,7 +140,15 @@ function location() {
   lastAt.set(space?.id, at);
   return at;
 }
-const key = () => JSON.stringify(location());
+// Levels gone up from a place (its location's JSON -> n), with the header's up button.
+const ups = new Map();
+const upFrom = (path, n) => { let p = path; for (let i = 0; i < n && p && p !== "/"; i++) p = p.replace(/\/[^/]*\/?$/, "") || "/"; return p; };
+// The folder the tree shows: the focused terminal's, or above it.
+function place() {
+  const at = location(), raw = JSON.stringify(at), n = ups.get(raw) ?? 0;
+  return { ...at, cwd: at.cwd ? upFrom(at.cwd, n) : at.cwd, raw, n };
+}
+const key = () => { const p = place(); return JSON.stringify([p.raw, p.n]); };
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
@@ -237,7 +247,7 @@ export default class Files extends View {
   }
 
   refresh(cx) {
-    const { cwd, on } = location(), next = key();
+    const { cwd, on } = place(), next = key();
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.context) {
@@ -517,6 +527,19 @@ export default class Files extends View {
       .child(item("fm-copy", "Copy path", () => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", under(m.root, m.path)])));
   }
 
+  headerButton(t, id, iconName, tip, act) {
+    return h_flex().id(id).size(22).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(t.muted).hover(s => s.bg(t.hover)).tooltip(tip)
+      .on_click((_e, cx) => act(cx)).child(svg(`mods/herdr-tsugliani-files/${iconName}.svg`).size(13));
+  }
+
+  // Up one more folder (by 1), or back to the terminal's own (0).
+  go(by, cx) {
+    const p = place();
+    if (by) ups.set(p.raw, p.n + 1); else ups.delete(p.raw);
+    this.refresh(cx); cx.notify();
+  }
+
   render(cx) {
     const t = theme();
     if (props()?.menu) return this.renderMenu(t, props().menu);
@@ -530,7 +553,10 @@ export default class Files extends View {
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? "")))
+        .child(div().id("files-root").flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim)
+          .when(Boolean(this.root), el => el.tooltip(this.root)).child(this.root === "/" ? "/" : this.root?.split(/[\\/]/).pop() ?? ""))
+        .when(Boolean(this.root) && this.root !== "/", el => el.child(this.headerButton(t, "files-up", "up", "Up one folder", (cx) => this.go(1, cx))))
+        .when(place().n > 0, el => el.child(this.headerButton(t, "files-back", "back", "Back to the terminal's folder", (cx) => this.go(0, cx)))))
       .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total"))));

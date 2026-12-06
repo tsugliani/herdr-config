@@ -78,10 +78,12 @@ machine too (rasters up to 600 kB there). `image()` only reads from Herdr's own
 folder, so each is copied into `data/herdr-tsugliani-files/images/` first (the
 last 30 kept).
 
-Right-click a file for **Open in $EDITOR** (a terminal tab in the file's
-folder, running `$VISUAL` or `$EDITOR` from your login shell on that machine,
+Right-click a file for **Open in $EDITOR** (a terminal tab in the tree's
+folder, so the tree stays where it is, running `$VISUAL` or `$EDITOR` from your login shell on that machine,
 else vim, nvim or vi), **Open in tab** and **Copy path**. File rows are a little
-tighter than folder rows. Like the Changes panel's
+tighter than folder rows. The ↰ button in the header goes up one folder
+(again for more); a second button then brings the tree back to the terminal's
+folder. Like the Changes panel's
 diffs, it is one preview tab per space, reused for the next click, and it
 closes itself after 2 minutes unseen. While it has the focus, the tree stays on
 the folder it was showing. From a shell:
