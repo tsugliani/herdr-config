@@ -142,6 +142,31 @@ It also puts a **badge on the Dock icon**: how many agents are waiting on you
 (blocked, or done and not looked at yet). The count is updated every 2 s,
 including while the sidebar is hidden or Herdr is in the background.
 
+**Claude Code sessions restart onto an installed update by themselves.** When a
+session's footer says *✔ Update installed*, the mod quits it with `/exit` and
+starts it again in the same terminal with the same command line plus
+`--resume <session id>`, so the conversation carries on in the new version. It
+works on other machines too (zboxdev). Claude Code's own `/restart` isn't used:
+it refuses while Remote Control is connected. Once a minute, at most one
+session, and only one that:
+
+- has been idle (or done, and you've looked at it) for 3 minutes, and isn't the
+  pane you're on while Herdr is the app in front;
+- has nothing in its prompt. `/exit` would lose a draft, and greyed-out suggested
+  prompts look the same, so those wait too;
+- has no sub-agents running, and no background shell started in the last hour.
+  Shells older than that count as stuck and are killed, with what runs under
+  them, just before `/exit`;
+- was started with flags the mod knows. A prompt given on the command line would
+  be sent again, so such a session is left alone.
+
+A session with Remote Control connected comes back with `--remote-control`, on
+the same link; one without it doesn't get it. If `/exit` asks about an unsent
+feedback draft, Esc discards it. A session that doesn't quit within 45 s, or
+doesn't start again, is left alone for a day. The session id and Remote Control
+come from Claude Code's `~/.claude/sessions/<pid>.json`. The code is
+`mods/herdr-tsugliani-agents/restart.js`.
+
 #### `herdr-tsugliani-tabs`: tab bar
 
 A clone of Herdr's tab bar that shows when a shell tab is running a command: a
@@ -307,8 +332,10 @@ and `./herdr.sh install --force`.
 `node --test` tests the diff parser (`mods/herdr-tsugliani-diff/diff.js`), the
 tiger's and octopus's frames (`sprite.js` in their mods), the tab bar's running
 check (`mods/herdr-tsugliani-tabs/running.js`), the spaces folders
-(`mods/herdr-tsugliani-spaces/folders.js`) and the session bar's
-status line script and usage helpers (`mods/herdr-tsugliani-session-bar/`).
+(`mods/herdr-tsugliani-spaces/folders.js`), the session bar's
+status line script and usage helpers (`mods/herdr-tsugliani-session-bar/`) and
+the agents list's Claude Code restart checks
+(`mods/herdr-tsugliani-agents/restart.js`).
 
 ## Sharing on herdr.dev
 

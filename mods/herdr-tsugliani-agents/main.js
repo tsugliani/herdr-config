@@ -10,6 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import { Restarter, RESTART_TICK_MS } from "./restart.js";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions, setBadge } from "herdr";
 
 function find(node, id) {
@@ -131,6 +132,11 @@ export default class Agents extends View {
     // Its own cheap timer, so it keeps counting while the sidebar is hidden and
     // while Herdr is in the background, which is when the badge matters.
     if (!checking()) { this.badgeTick(); cx.timer.every(2000, () => this.badgeTick()); }
+    // Idle Claude Code sessions restart onto an installed update and resume (restart.js).
+    if (!checking()) {
+      this.restarter = new Restarter({ exec });
+      cx.timer.every(RESTART_TICK_MS, (cx) => this.restarter.tick(cx, agents(), terminals(), window()?.active !== false).catch((e) => console.log(`restart: ${e}`)));
+    }
     // Waits while the window is hidden (minimized, covered, another Space); render catches up.
     cx.timer.every(CORE_MS, (cx) => { if (window()?.visible === false) this.missed = true; else this.readCore(cx); });
     this.readCore(cx);
