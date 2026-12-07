@@ -607,25 +607,12 @@ export default class Files extends View {
       .on_click((_e, cx) => act(cx)).child(svg(`mods/herdr-tsugliani-files/${iconName}.svg`).size(13));
   }
 
-  // Shows `folder` at the top of the tree (null: the terminal's own). Remembered for back().
-  goTo(folder, cx, remember = true) {
+  // Shows `folder` at the top of the tree (null: the terminal's own).
+  goTo(folder, cx) {
     const p = place();
-    if (remember) (this.trail ??= []).push({ raw: p.raw, chosen: p.chosen });
     // The terminal's own folder needs no entry.
     if (!folder || folder === JSON.parse(p.raw).cwd) roots.delete(p.raw); else roots.set(p.raw, folder);
     this.refresh(cx); cx.notify();
-  }
-
-  // The mouse's back button: undoes the last move here (up, double-click, back to the
-  // terminal's folder); with nothing to undo, up a folder.
-  back(cx) {
-    const p = place();
-    while (this.trail?.length) {
-      const last = this.trail.pop();
-      if (last.raw !== p.raw) continue; // from a folder the terminal has since left
-      return this.goTo(last.chosen, cx, false);
-    }
-    if (this.root && this.root !== "/") this.goTo(parentOf(this.root), cx, false);
   }
 
   render(cx) {
@@ -637,7 +624,6 @@ export default class Files extends View {
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
-      .on_mouse_down("back", (_e, cx) => this.back(cx))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
