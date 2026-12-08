@@ -416,7 +416,8 @@ export default class GitDiff extends View {
     const file = `${appHome()}/data/${MOD}/ask-${tmpId()}.json`;
     await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
     await writeTextFile(file, JSON.stringify({ label: s.label, text: s.text, preview: s.lines.slice(0, 60), whole: Boolean(s.whole), space: this.space() }), null);
-    openOverlay({ mod: MOD, kind: "dialog", width: 660, height: 700, props: { ask: file } });
+    // No height: the dialog is as tall as what it shows, and grows when "All agents" opens.
+    openOverlay({ mod: MOD, kind: "dialog", width: 660, props: { ask: file } });
   }
 
   // ── the Ask dialog (this mod, opened as an overlay) ──
@@ -469,7 +470,7 @@ export default class GitDiff extends View {
 
   renderAsk(t) {
     const close = () => closeOverlay(props().overlay);
-    if (!this.ask) return v_flex().id("diff-ask").size_full().bg(t.popover).track_focus(this.handle);
+    if (!this.ask) return v_flex().id("diff-ask").w_full().h(120).bg(t.popover).track_focus(this.handle);
     const mono = settings().font_family ?? "JetBrains Mono";
     const all = this.agentList(), here = all.filter((g) => g.here), shown = this.showAll ? all : here;
     const button = (id, text, primary, action, disabled) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
@@ -497,7 +498,7 @@ export default class GitDiff extends View {
       .text_color(t.accent).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.showAll = !this.showAll; cx.notify(); })
       .child(this.showAll ? (here.length ? "Only this space" : "") : `All agents (${all.length})…`);
-    return v_flex().id("diff-ask").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_color(t.foreground)
+    return v_flex().id("diff-ask").track_focus(this.handle).w_full().bg(t.popover).text_color(t.foreground)
       .on_key_down((e, cx) => {
         if (e.key === "escape") close();
         else if (e.keystroke === "cmd-enter") this.sendAsk(cx);
@@ -506,7 +507,7 @@ export default class GitDiff extends View {
       })
       .child(h_flex().h(44).flex_none().px(18).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().text_size(15).font_semibold().child(this.ask.whole ? "Ask an agent about this diff" : "Ask an agent about this code")))
-      .child(v_flex().flex_1().min_h(0).px(18).py(14).gap(6)
+      .child(v_flex().flex_none().px(18).py(14).gap(6)
         .child(div().flex_none().text_size(11.5).text_color(t.dim).truncate().child(this.ask.label))
         .child(v_flex().id("ask-code").flex_none().max_h(110).overflow_y_scroll().p(8).rounded(8).bg(t.background).border_1().border_color(t.border)
           .font_family(mono).text_size(11.5)
@@ -515,7 +516,7 @@ export default class GitDiff extends View {
         .child(h_flex().flex_none().pt(8).items_center()
           .child(div().flex_1().text_size(11.5).text_color(t.dim).child(this.showAll ? "Send to · every agent, by activity" : "Send to · agents in this space"))
           .when(this.showAll ? here.length > 0 : true, (e) => e.child(toggle)))
-        .child(v_flex().id("ask-agents").flex_1().min_h(56).overflow_y_scroll().gap(1)
+        .child(v_flex().id("ask-agents").flex_none().max_h(300).overflow_y_scroll().gap(1)
           .children(rows)
           .when(!rows.length, (e) => e.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(this.showAll ? "No agents running." : "No agent in this space: see All agents."))))
         .child(div().flex_none().pt(8).text_size(11.5).text_color(t.dim).child("Comment"))
