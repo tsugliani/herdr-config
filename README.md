@@ -138,6 +138,10 @@ name and cut short. Agents idle for two hours (not pinned, not the one you're
 on) move to an **Inactive** section at the bottom, faded and folded until you
 open it; any activity brings them back.
 
+Right-click an agent for **Copy agent ID** (its address, `t7`, or `zboxdev/t1`
+on another machine) or **Copy hand-off note**: a sentence to paste into another
+session telling it to work with that agent, through `hc read` and `hc send`.
+
 It also puts a **badge on the Dock icon**: how many agents are waiting on you
 (blocked, or done and not looked at yet). The count is updated every 2 s,
 including while the sidebar is hidden or Herdr is in the background.

@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { Restarter, RESTART_TICK_MS } from "./restart.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions, setBadge } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions, setBadge, notify } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -112,7 +112,7 @@ function icon(p, size, color) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    if (props()?.sortMenu || props()?.agentMenu) return;
     this.folded = new Set();
     // An agent's helpers (sub-agents): address -> folded, as last chosen here; others
     // follow Settings › Look › Helpers (the layout's helpers option).
@@ -234,6 +234,38 @@ export default class Agents extends View {
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
   }
 
+  // Right-click on an agent: its address (`t7`, or `machine/t7` on another machine)
+  // is what `hc read`/`hc send` take, so another agent can be told to work with it.
+  openAgentMenu(a, tab) {
+    const where = [a.space_name, tab].filter(Boolean).join(" / ");
+    openOverlay({ mod: "herdr-tsugliani-agents", kind: "popup", width: 230, height: 108,
+      props: { agentMenu: { address: a.address, program: a.program?.name ?? "", where } } });
+  }
+
+  agentMenu(t, m) {
+    const copy = (text, what) => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", text])
+      .then(() => notify({ title: `Copied ${what}`, body: text }))
+      .catch((e) => notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }))
+      .finally(() => closeOverlay(props().overlay));
+    const who = [m.program, m.where].filter(Boolean).join(", ");
+    const note = `Work with agent ${m.address}${who ? ` (${who})` : ""} in Herdr. ` +
+      `Read its screen with \`hc read ${m.address} --lines 200\`; ` +
+      `message it with \`hc send ${m.address} "<text>"\` (add --wait to wait for its turn to end).`;
+    const item = (id, iconName, text, act) => h_flex()
+      .id(id).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
+      .cursor_pointer().hover((el) => el.bg(t.hover)).on_click(act)
+      .child(svg(`mods/workspace-chrome/${iconName}.svg`).size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().child(text));
+    return v_flex()
+      .w_full()
+      .p(5)
+      .bg(t.popover)
+      .text_size(12.8)
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(`Agent ${m.address}`))
+      .child(item("am-id", "files", `Copy agent ID (${m.address})`, () => copy(m.address, "agent ID")))
+      .child(item("am-note", "file-text", "Copy hand-off note", () => copy(note, "hand-off note")));
+  }
+
   peek(addr) {
     run("terminal.peek", { terminal: addr });
   }
@@ -291,6 +323,7 @@ export default class Agents extends View {
     if (this.missed && window()?.visible !== false) { this.missed = false; this.readCore(cx); }
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
+    if (props()?.agentMenu) return this.agentMenu(t, props().agentMenu);
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -390,6 +423,7 @@ export default class Agents extends View {
           .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
+        .on_mouse_down("right", () => this.openAgentMenu(a, label(a)))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
@@ -453,6 +487,7 @@ export default class Agents extends View {
           cx.notify();
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
+        .on_mouse_down("right", () => this.openAgentMenu(a, label(a)))
         .child(line)
         // The title runs the row's full width under the name, indented past the icon.
         .when(twoLines, el => el.child(div().pl(pic ? 25 : 0).min_w(0).truncate().text_size(11.5).text_color(t.dim).child(more)));
