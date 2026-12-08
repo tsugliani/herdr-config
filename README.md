@@ -107,6 +107,16 @@ previous file, `r` refreshes. Diff tabs reload when the branches or your
 uncommitted work change, and uncommitted diffs include new, untracked files.
 See [Install](#install) to open one from a shell.
 
+**Select lines, copy them, ask an agent.** The diff isn't selectable text, so
+lines are picked instead: click a line, Shift-click another line of the same
+file to extend, click the lone selected line again (or `Esc`) to clear. A bar
+then offers **Copy** (`c`): the lines as a fenced `diff` block headed by the
+file and line numbers, ready to paste anywhere. **Ask agent…** (`a`) opens a
+dialog with the snippet, the agents to send it to (those working in this repo
+and this space first), and a comment box; **Send** (`⌘↵`) types the snippet and
+your comment into that agent's terminal with `hc send`, so it answers in its
+own session. Works for agents on other machines too.
+
 **Auto-close.** A diff tab the Changes panel opened closes itself after 2
 minutes unseen: while you're on another tab or another space. One you're
 reading never closes, and coming back to it starts the 2 minutes over. Only the

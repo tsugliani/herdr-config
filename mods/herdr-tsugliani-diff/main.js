@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, props, exec, theme, settings, nextCommand, shared, setShared, run } from "herdr";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea } from "gpui-base";
+import { spaces, panes, focused, props, exec, theme, settings, nextCommand, shared, setShared, run, agents, openOverlay, closeOverlay, notify } from "herdr";
 import { MAX_ROWS, parse, pairRows, TABS, CLOSE_AFTER_MS, idleVerdict, registered } from "./diff.js";
 
 // A diff as a tab: `git diff <base>...HEAD` by default, inline or side by side.
@@ -18,6 +18,34 @@ const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // One height for every row: the list then needs no per-row sizes.
 const ROW_H = 22;
+const MOD = "herdr-tsugliani-diff";
+// hc without the HC_* variables of the terminal Herdr was started from.
+const HC = 'for v in $(env | sed -n "s/^\\(HC_[A-Za-z0-9_]*\\)=.*/\\1/p"); do unset "$v"; done; H=$(command -v hc || echo "$HOME/.local/bin/hc"); exec "$H" "$@"';
+const hc = (args) => exec("sh", ["-c", HC, "sh", ...args], { timeout: 15000 });
+const copyText = (text) => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", text]);
+
+// Selected diff rows as a fenced snippet, with where they are.
+function snippet(rows, where) {
+  const lines = [], news = [], olds = [];
+  for (const r of rows) {
+    if (r.kind === "@") { lines.push(r.text); continue; }
+    if (r.kind === "pair") {
+      if (r.left && r.left === r.right) { lines.push(` ${r.left.text}`); news.push(r.right.b); olds.push(r.left.a); continue; }
+      if (r.left) { lines.push(`-${r.left.text}`); olds.push(r.left.a); }
+      if (r.right) { lines.push(`+${r.right.text}`); news.push(r.right.b); }
+      continue;
+    }
+    if (r.kind === "+" || r.kind === "-" || r.kind === " ") {
+      lines.push(`${r.kind}${r.text}`);
+      if (r.b !== undefined) news.push(r.b);
+      if (r.a !== undefined) olds.push(r.a);
+    }
+  }
+  const nums = news.length ? news : olds, lo = Math.min(...nums), hi = Math.max(...nums);
+  const range = !nums.length ? "" : lo === hi ? `line ${lo}` : `lines ${lo}–${hi}`;
+  const label = `${rows[0].file.path}${range ? `, ${range}` : ""}${news.length ? "" : " (old side)"}`;
+  return { label, text: `${label} (${where}):\n\`\`\`diff\n${lines.join("\n")}\n\`\`\`` };
+}
 
 function spaceFolder() {
   const space = spaces().find((s) => s.active), tabs = new Set((space?.tabs ?? []).map((t) => t.id));
@@ -28,6 +56,7 @@ function spaceFolder() {
 export default class GitDiff extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    if (p.ask) return this.initAsk(p.ask, cx);
     this.p = p; this.files = []; this.all = []; this.rows = []; this.pairs = []; this.folded = new Set(); this.gen = 0;
     this.withWork = Boolean(p.withWork);
     this.handle = cx.focus_handle(); this.scroll = VirtualListScrollHandle.new();
@@ -167,6 +196,7 @@ export default class GitDiff extends View {
 
   // Folded files keep their header row only. Both views are kept, for the toggle.
   layoutRows() {
+    this.sel = null;
     this.rows = this.all.filter((row) => row.kind === "file" || !this.folded.has(row.file.path));
     this.rows.forEach((row, i) => { if (row.kind === "file") row.file.at = i; });
     this.pairs = pairRows(this.rows);
@@ -192,6 +222,120 @@ export default class GitDiff extends View {
     if (!this.files.length) return;
     const i = this.files.findIndex((f) => f.path === this.current);
     this.jump(this.files[Math.max(0, Math.min(this.files.length - 1, (i < 0 ? -1 : i) + delta))], cx);
+  }
+
+  // ── line selection: click a line, Shift-click another of the same file ──
+  pick(i, cx) {
+    const row = this.shown()[i];
+    if (!row || row.kind === "file" || row.kind === "meta") return;
+    const s = this.sel;
+    if (this.shift && s && this.shown()[s.from]?.file === row.file) s.to = i;
+    else if (s && s.from === i && s.to === i) this.sel = null;
+    else this.sel = { from: i, to: i };
+    cx.notify();
+  }
+
+  selected() {
+    if (!this.sel) return null;
+    const lo = Math.min(this.sel.from, this.sel.to), hi = Math.max(this.sel.from, this.sel.to);
+    const rows = this.shown().slice(lo, hi + 1).filter((r) => r.kind !== "file" && r.kind !== "meta");
+    return rows.length ? { lo, hi, ...snippet(rows, `${this.what()}, in ${this.root}`) } : null;
+  }
+
+  copySelection() {
+    const s = this.selected();
+    if (!s) return;
+    copyText(s.text).then(() => notify({ title: "Copied", body: s.label }))
+      .catch((e) => notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }));
+  }
+
+  // Agents to ask, the likeliest first: in this repo and this space, then this repo, then this space.
+  candidates() {
+    const cwd = new Map(panes().map((p) => [p.pane, p.cwd]));
+    const tab = this.p.token || this.p.preview ? (shared(TABS) ?? {})[this.p.token ?? this.p.preview] : null;
+    const space = tab ? spaces().find((sp) => sp.tabs.some((x) => x.id === tab))?.id : spaces().find((sp) => sp.active)?.id;
+    const machine = this.on ?? null;
+    const rank = (a) => {
+      const there = (a.address.includes("/") ? a.address.split("/")[0] : null) === machine;
+      const dir = cwd.get(a.pane) ?? "";
+      const inRepo = there && this.root && (dir === this.root || dir.startsWith(this.root + "/"));
+      return (inRepo ? 0 : 2) + (a.space === space ? 0 : 1);
+    };
+    return agents().map((a) => ({ a, r: rank(a) })).sort((x, y) => x.r - y.r || y.a.seq - x.a.seq)
+      .map(({ a }) => ({ address: a.address, name: a.program?.name ?? a.app ?? "agent", where: [a.space_name, a.tab_name].filter(Boolean).join(" / "), status: a.status }));
+  }
+
+  askAgent() {
+    const s = this.selected();
+    if (!s) return;
+    const list = this.candidates();
+    if (!list.length) { notify({ title: "No agent to ask", body: "Start an agent in a terminal first.", level: "error" }); return; }
+    openOverlay({ mod: MOD, kind: "dialog", width: 600, height: 500, props: { ask: { label: s.label, text: s.text, agents: list.slice(0, 6) } } });
+  }
+
+  // ── the Ask dialog (this mod, opened as an overlay) ──
+  initAsk(ask, cx) {
+    this.ask = ask;
+    this.to = ask.agents[0]?.address;
+    this.note = TextareaState.new({ placeholder: "Your question or what to fix…", rows: 5 });
+    this.note.on("submit", () => this.sendAsk());
+    this.handle = cx.focus_handle();
+    this.note.focus();
+    cx.timer.after(400, () => this.note.focus());
+  }
+
+  // Sent before the dialog closes: closing cancels its unfinished tasks.
+  sendAsk() {
+    const note = this.note.value().trim();
+    if (this.sending || !this.to) return;
+    this.sending = true;
+    const overlay = props().overlay, to = this.to;
+    const text = `${this.ask.text}\n\n${note || "What do you think of this?"}`;
+    hc(["send", to, text])
+      .then((r) => r?.code === 0 ? notify({ title: `Sent to ${to}`, body: this.ask.label })
+        : notify({ title: `Couldn't send to ${to}`, body: (r?.stderr || r?.stdout || "").trim(), level: "error" }))
+      .catch((e) => notify({ title: `Couldn't send to ${to}`, body: String(e?.message ?? e), level: "error" }))
+      .finally(() => closeOverlay(overlay));
+  }
+
+  renderAsk(t) {
+    const close = () => closeOverlay(props().overlay);
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const body = this.ask.text.split("\n").slice(2, -1);
+    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
+      .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
+      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
+      .hover((s) => s.opacity(0.88)).on_click(action).child(text);
+    const agentRow = (g) => h_flex().id(`to-${g.address}`).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .when(g.address === this.to, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.to = g.address; cx.notify(); })
+      .child(div().w(10).flex_none().text_color(t.accent).child(g.address === this.to ? "●" : ""))
+      .child(div().w(90).flex_none().font_family(mono).text_size(12).child(g.address))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(`${g.name} · ${g.where}`))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(g.status ?? ""));
+    return v_flex().id("diff-ask").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_color(t.foreground)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") close();
+        else if (e.keystroke === "cmd-enter") this.sendAsk();
+        else return;
+        cx.stop_propagation();
+      })
+      .child(h_flex().h(44).flex_none().px(18).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().text_size(15).font_semibold().child("Ask an agent about this code")))
+      .child(v_flex().flex_1().min_h(0).px(18).py(14).gap(6)
+        .child(div().text_size(11.5).text_color(t.dim).truncate().child(this.ask.label))
+        .child(v_flex().id("ask-code").max_h(110).overflow_y_scroll().p(8).rounded(8).bg(t.background).border_1().border_color(t.border)
+          .font_family(mono).text_size(11.5)
+          .children(body.slice(0, 40).map((l) => div().whitespace_nowrap().truncate()
+            .text_color(l[0] === "+" ? t.ansi2 : l[0] === "-" ? t.ansi1 : l.startsWith("@@") ? t.dim : t.foreground).child(l || " "))))
+        .child(div().pt(8).text_size(11.5).text_color(t.dim).child("Send to"))
+        .child(v_flex().gap(1).children(this.ask.agents.map(agentRow)))
+        .child(div().pt(8).text_size(11.5).text_color(t.dim).child("Comment"))
+        .child(div().p(8).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).child(Textarea.new(this.note))))
+      .child(h_flex().h(52).flex_none().px(18).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1().text_size(11).text_color(t.dim).child("⌘↵ send · Esc cancel"))
+        .child(button("ask-cancel", "Cancel", false, close))
+        .child(button("ask-send", this.sending ? "Sending…" : "Send", true, () => this.sendAsk())));
   }
 
   title() {
@@ -229,6 +373,13 @@ export default class GitDiff extends View {
       .child(div().flex_1().min_w(0).truncate().child(row.text));
   }
 
+  // A selected row: tinted, with a bar on its left edge.
+  mark(el, i, sel, t) {
+    if (!sel || i < sel.lo || i > sel.hi) return el;
+    return div().w_full().h(ROW_H).flex_none().relative().bg(t.accent + "30").child(el)
+      .child(div().absolute().left(0).top(0).bottom(0).w(3).bg(t.accent));
+  }
+
   side(row, sign, t) {
     const changed = row && row.kind !== " ";
     const tint = sign === "-" ? t.ansi1 : t.ansi2;
@@ -260,14 +411,22 @@ export default class GitDiff extends View {
   }
 
   render(cx) {
+    if (this.ask) return this.renderAsk(theme());
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const stats = this.p.file ? this.what()
       : [this.ahead != null && !this.p.commit && !this.p.working ? `${this.ahead} commits ahead, ${this.behind} behind` : null, `${this.files.length} files`].filter(Boolean).join(" · ");
     const rows = this.shown();
     const canWork = !this.p.commit && !this.p.working && this.compare === "HEAD";
+    const sel = this.selected();
     return v_flex().id("herdr-tsugliani-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.handle)
+      .on_mouse_down("left", () => this.handle.focus())
+      .on_modifiers_changed((e) => { this.shift = e.modifiers.shift; })
       .on_key_down((e, cx) => {
-        if (e.key === "n" || e.key === "j") this.step(1, cx);
+        this.shift = e.modifiers.shift;
+        if (sel && e.key === "escape") { this.sel = null; cx.notify(); }
+        else if (sel && e.key === "c") this.copySelection();
+        else if (sel && e.key === "a") this.askAgent();
+        else if (e.key === "n" || e.key === "j") this.step(1, cx);
         else if (e.key === "p" || e.key === "k") this.step(-1, cx);
         else if (e.key === "r") this.load(cx);
         else return;
@@ -279,7 +438,7 @@ export default class GitDiff extends View {
         .child(div().text_size(12).text_color(t.ansi2).flex_none().child(`+${add}`)).child(div().text_size(12).text_color(t.ansi1).flex_none().child(`−${del}`))
         .child(div().flex_1())
         .when(canWork, (e) => e.child(this.button("with-work", "Include uncommitted", this.withWork, t, (cx) => { this.withWork = !this.withWork; this.load(cx); })))
-        .child(this.button("split", this.split() ? "View: Side by side" : "View: Inline", false, t, () => setShared("herdr-tsugliani-diff.split", !this.split())))
+        .child(this.button("split", this.split() ? "View: Side by side" : "View: Inline", false, t, (cx) => { this.sel = null; setShared("herdr-tsugliani-diff.split", !this.split()); cx.notify(); }))
         .when(!this.p.file, (e) => e.child(this.button("fold-all", this.folded.size ? "Expand all" : "Collapse all", false, t, (cx) => {
           if (this.folded.size) this.folded.clear(); else this.files.forEach((f) => this.folded.add(f.path));
           this.layoutRows(); cx.notify();
@@ -289,11 +448,17 @@ export default class GitDiff extends View {
       .when(!this.error, (e) => e.child(h_flex().flex_1().min_h(0)
         .child(div().flex_1().min_w(0).h_full().relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
           .child(v_virtual_list("diff-rows", rows.length, ROW_H, (i) => String(i),
-            (range) => rows.slice(range.start, range.end).map((row) => this.row(row, t)))
-            .on_item_click((key, cx) => { const row = this.shown()[Number(key)]; if (row?.kind === "file") this.fold(row.file, cx); })
+            (range) => rows.slice(range.start, range.end).map((row, k) => this.mark(this.row(row, t), range.start + k, sel, t)))
+            .on_item_click((key, cx) => { const row = this.shown()[Number(key)]; if (row?.kind === "file") this.fold(row.file, cx); else this.pick(Number(key), cx); })
             .track_scroll(this.scroll).size_full())
           .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
           .when(!rows.length, (x) => x.child(div().absolute().top(12).left(16).text_color(t.dim).child(this.loading ? "Loading…" : "No differences")))
+          .when(Boolean(sel), (x) => x.child(h_flex().absolute().bottom(10).left(16).right(16).h(38).px(12).gap(8).items_center()
+            .rounded(9).bg(t.popover).border_1().border_color(t.border).font_family(settings().ui_font_family ?? "Geist").text_size(12)
+            .child(div().flex_1().min_w(0).truncate().child(sel?.label ?? ""))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("⇧-click extends · c copy · a ask · Esc clear"))
+            .child(this.button("sel-copy", "Copy", false, t, () => this.copySelection()))
+            .child(this.button("sel-ask", "Ask agent…", true, t, () => this.askAgent()))))
           .when(this.cut, (x) => x.child(div().absolute().bottom(8).right(16).px(8).py(4).rounded(6).bg(t.raised).text_size(11).text_color(t.dim).child(`Showing the first ${MAX_ROWS.toLocaleString()} lines`))))));
   }
 }
