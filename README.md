@@ -138,9 +138,14 @@ name and cut short. Agents idle for two hours (not pinned, not the one you're
 on) move to an **Inactive** section at the bottom, faded and folded until you
 open it; any activity brings them back.
 
-Right-click an agent for **Copy agent ID** (its address, `t7`, or `zboxdev/t1`
-on another machine) or **Copy hand-off note**: a sentence to paste into another
-session telling it to work with that agent, through `hc read` and `hc send`.
+Right-click an agent for its menu. On a Claude Code session, **Copy session
+name** (`zpodweb-43`) gives the name other Claude sessions message it by, with
+`SendMessage({to: "zpodweb-43", …})`; the mod reads it from Claude Code's
+`~/.claude/sessions/<pid>.json`, on the agent's own machine. **Copy agent ID**
+gives its Herdr address (`t7`, or `zboxdev/t1` on another machine), what
+`hc read` and `hc send` take. **Copy hand-off note** is a sentence to paste into
+another session telling it to work with that agent: through SendMessage for a
+Claude session, through `hc` otherwise.
 
 It also puts a **badge on the Dock icon**: how many agents are waiting on you
 (blocked, or done and not looked at yet). The count is updated every 2 s,

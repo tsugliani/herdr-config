@@ -235,11 +235,24 @@ export default class Agents extends View {
   }
 
   // Right-click on an agent: its address (`t7`, or `machine/t7` on another machine)
-  // is what `hc read`/`hc send` take, so another agent can be told to work with it.
-  openAgentMenu(a, tab) {
+  // is what `hc read`/`hc send` take. A Claude Code session also has a name other
+  // sessions message it by (SendMessage), kept in ~/.claude/sessions/<pid>.json.
+  async openAgentMenu(a, tab) {
     const where = [a.space_name, tab].filter(Boolean).join(" / ");
-    openOverlay({ mod: "herdr-tsugliani-agents", kind: "popup", width: 230, height: 108,
-      props: { agentMenu: { address: a.address, program: a.program?.name ?? "", where } } });
+    const session = await this.claudeName(a.address).catch(() => null);
+    openOverlay({ mod: "herdr-tsugliani-agents", kind: "popup", width: 250, height: session ? 140 : 108,
+      props: { agentMenu: { address: a.address, program: a.program?.name ?? "", where, session } } });
+  }
+
+  async claudeName(address) {
+    const g = await this.restarter.get(address);
+    const pid = g?.foreground?.pid;
+    if (!pid || !/(^|\/)claude$/.test(g.foreground.argv?.[0] ?? "")) return null;
+    const slash = address.indexOf("/");
+    const on = slash > 0 ? address.slice(0, slash) : null;
+    const r = await exec("sh", ["-c", 'cat "$HOME/.claude/sessions/$1.json"', "sh", String(pid)], { on, timeout: 3000 });
+    const name = JSON.parse(r?.stdout ?? "")?.name;
+    return typeof name === "string" && name ? name : null;
   }
 
   agentMenu(t, m) {
@@ -248,20 +261,24 @@ export default class Agents extends View {
       .catch((e) => notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }))
       .finally(() => closeOverlay(props().overlay));
     const who = [m.program, m.where].filter(Boolean).join(", ");
-    const note = `Work with agent ${m.address}${who ? ` (${who})` : ""} in Herdr. ` +
-      `Read its screen with \`hc read ${m.address} --lines 200\`; ` +
-      `message it with \`hc send ${m.address} "<text>"\` (add --wait to wait for its turn to end).`;
+    const note = m.session
+      ? `Work with the Claude Code session ${m.session}${m.where ? ` (${m.where})` : ""}. ` +
+        `Message it with SendMessage({to: "${m.session}", message: "..."}).`
+      : `Work with agent ${m.address}${who ? ` (${who})` : ""} in Herdr. ` +
+        `Read its screen with \`hc read ${m.address} --lines 200\`; ` +
+        `message it with \`hc send ${m.address} "<text>"\` (add --wait to wait for its turn to end).`;
     const item = (id, iconName, text, act) => h_flex()
       .id(id).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
       .cursor_pointer().hover((el) => el.bg(t.hover)).on_click(act)
       .child(svg(`mods/workspace-chrome/${iconName}.svg`).size(14).flex_none().text_color(t.muted))
-      .child(div().flex_1().child(text));
+      .child(div().flex_1().min_w(0).truncate().child(text));
     return v_flex()
       .w_full()
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(`Agent ${m.address}`))
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(m.session ? `${m.session} · ${m.address}` : `Agent ${m.address}`))
+      .when(Boolean(m.session), (el) => el.child(item("am-name", "terminal", `Copy session name (${m.session})`, () => copy(m.session, "session name"))))
       .child(item("am-id", "files", `Copy agent ID (${m.address})`, () => copy(m.address, "agent ID")))
       .child(item("am-note", "file-text", "Copy hand-off note", () => copy(note, "hand-off note")));
   }
