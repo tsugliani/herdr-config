@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea } from "gpui-base";
-import { spaces, panes, focused, props, exec, theme, settings, nextCommand, shared, setShared, run, agents, openOverlay, closeOverlay, notify } from "herdr";
+import { spaces, panes, focused, props, exec, theme, settings, nextCommand, shared, setShared, run, agents, openOverlay, closeOverlay, notify, appHome, writeTextFile, readTextFile } from "herdr";
 import { MAX_ROWS, parse, pairRows, TABS, CLOSE_AFTER_MS, idleVerdict, registered } from "./diff.js";
 
 // A diff as a tab: `git diff <base>...HEAD` by default, inline or side by side.
@@ -22,7 +22,19 @@ const MOD = "herdr-tsugliani-diff";
 // hc without the HC_* variables of the terminal Herdr was started from.
 const HC = 'for v in $(env | sed -n "s/^\\(HC_[A-Za-z0-9_]*\\)=.*/\\1/p"); do unset "$v"; done; H=$(command -v hc || echo "$HOME/.local/bin/hc"); exec "$H" "$@"';
 const hc = (args) => exec("sh", ["-c", HC, "sh", ...args], { timeout: 15000 });
-const copyText = (text) => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", text]);
+// Through a file: a whole diff is too big for a command line.
+async function copyText(text) {
+  const file = `${appHome()}/data/${MOD}/clip-${Date.now().toString(36)}.txt`;
+  await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
+  await writeTextFile(file, text, null);
+  const r = await exec("sh", ["-c", 'pbcopy < "$1"; s=$?; rm -f "$1"; exit $s', "sh", file]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "pbcopy failed");
+}
+// A whole diff longer than this is described, not pasted: hc send types it into the agent's prompt.
+const SEND_MAX = 40000;
+// Agents idle this long are Inactive, as in the agents list.
+const INACTIVE_MS = 2 * 3600000;
+const quote = (a) => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`;
 
 // Selected diff rows as a fenced snippet, with where they are.
 function snippet(rows, where) {
@@ -44,7 +56,7 @@ function snippet(rows, where) {
   const nums = news.length ? news : olds, lo = Math.min(...nums), hi = Math.max(...nums);
   const range = !nums.length ? "" : lo === hi ? `line ${lo}` : `lines ${lo}–${hi}`;
   const label = `${rows[0].file.path}${range ? `, ${range}` : ""}${news.length ? "" : " (old side)"}`;
-  return { label, text: `${label} (${where}):\n\`\`\`diff\n${lines.join("\n")}\n\`\`\`` };
+  return { label, lines, text: `${label} (${where}):\n\`\`\`diff\n${lines.join("\n")}\n\`\`\`` };
 }
 
 function spaceFolder() {
@@ -170,7 +182,9 @@ export default class GitDiff extends View {
         if (this.p.commit && !this.subject) this.subject = (await this.git(["log", "-1", "--format=%h %s", this.p.commit])).stdout.trim();
         this.sig = await this.signature();
         const only = this.p.file ? ["--", this.p.file] : [];
-        const r = await this.git([...await this.range(), ...DIFF, ...only]);
+        const range = await this.range();
+        const r = await this.git([...range, ...DIFF, ...only]);
+        this.cmd = ["git", "-C", this.root, ...range, ...only].map(quote).join(" ");
         if (r.code !== 0) throw new Error(r.stderr.trim());
         let text = r.stdout;
         // Uncommitted: new files git doesn't track yet, as added.
@@ -186,6 +200,7 @@ export default class GitDiff extends View {
           }
         }
         if (!live()) return;
+        this.raw = text;
         const { files, rows, cut } = parse(text);
         this.files = files; this.all = rows; this.cut = cut;
         const paths = new Set(files.map((f) => f.path));
@@ -336,105 +351,156 @@ export default class GitDiff extends View {
     const plain = parts.join("\n");
     if (!plain) return null;
     const short = plain.length > 48 ? `${plain.slice(0, 47).replace(/\n/g, " ⏎ ")}…` : plain.replace(/\n/g, " ⏎ ");
-    return { lo: p.i, hi: q.i, line: false, plain, label: `${sn.label}: “${short}”`,
+    return { lo: p.i, hi: q.i, line: false, plain, label: `${sn.label}: “${short}”`, lines: plain.split("\n"),
       text: `${sn.text}\n\nSelected text:\n\`\`\`\n${plain}\n\`\`\`` };
   }
 
-  // Characters: just them, as text. Lines: the fenced diff snippet.
+  // Nothing selected: the whole diff of this tab. Its header says what it is and how to get it.
+  wholeDiff() {
+    if (!this.raw || !this.files.length) return null;
+    const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
+    const list = this.files.map((f) => `  ${f.status} ${f.path} (+${f.add} −${f.del})`).join("\n");
+    const head = `The diff of ${this.what()} in ${this.root}${this.on ? ` on ${this.on}` : ""}: ${this.files.length} files, +${add} −${del}.\n` +
+      `Command: ${this.cmd}${this.p.working ? " (new untracked files are not in its output)" : ""}\nFiles:\n${list}`;
+    const raw = this.raw.replace(/\s+$/, "");
+    const text = raw.length <= SEND_MAX ? `${head}\n\n\`\`\`diff\n${raw}\n\`\`\``
+      : `${head}\n\nThe diff is ${raw.split("\n").length.toLocaleString()} lines, too long to paste here: run the command above to read it.`;
+    return { whole: true, plain: raw, text, label: `Whole diff: ${this.what()} · ${this.files.length} files`, lines: raw.split("\n") };
+  }
+
+  // Characters: just them, as text. Lines: the fenced diff snippet. Nothing: the whole diff.
   copySelection() {
-    const s = this.selected();
-    if (!s) return;
+    const s = this.selected() ?? this.wholeDiff();
+    if (!s) { notify({ title: "Nothing to copy", body: this.loading ? "Still loading." : "No differences." }); return; }
     copyText(s.plain ?? s.text).then(() => notify({ title: "Copied", body: s.label }))
       .catch((e) => notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }));
   }
 
-  // Agents to ask, the likeliest first: in this repo and this space, then this repo, then this space.
-  candidates() {
-    const cwd = new Map(panes().map((p) => [p.pane, p.cwd]));
+  // The space this diff tab is in: its agents are offered first.
+  space() {
     const tab = this.p.token || this.p.preview ? (shared(TABS) ?? {})[this.p.token ?? this.p.preview] : null;
-    const space = tab ? spaces().find((sp) => sp.tabs.some((x) => x.id === tab))?.id : spaces().find((sp) => sp.active)?.id;
-    const machine = this.on ?? null;
-    const rank = (a) => {
-      const there = (a.address.includes("/") ? a.address.split("/")[0] : null) === machine;
-      const dir = cwd.get(a.pane) ?? "";
-      const inRepo = there && this.root && (dir === this.root || dir.startsWith(this.root + "/"));
-      return (inRepo ? 0 : 2) + (a.space === space ? 0 : 1);
-    };
-    return agents().map((a) => ({ a, r: rank(a) })).sort((x, y) => x.r - y.r || y.a.seq - x.a.seq)
-      .map(({ a }) => ({ address: a.address, name: a.program?.name ?? a.app ?? "agent", where: [a.space_name, a.tab_name].filter(Boolean).join(" / "), status: a.status }));
+    const id = tab ?? panes().find((x) => x.focused && x.mod === MOD)?.tab;
+    return (id ? spaces().find((sp) => sp.tabs.some((x) => x.id === id)) : null)?.id ?? spaces().find((sp) => sp.active)?.id ?? null;
   }
 
-  askAgent(given) {
-    const s = given ?? this.selected();
-    if (!s) return;
-    const list = this.candidates();
-    if (!list.length) { notify({ title: "No agent to ask", body: "Start an agent in a terminal first.", level: "error" }); return; }
-    openOverlay({ mod: MOD, kind: "dialog", width: 640, height: 580, props: { ask: { label: s.label, text: s.text, agents: list.slice(0, 6) } } });
+  async askAgent() {
+    const s = this.selected() ?? this.wholeDiff();
+    if (!s) { notify({ title: "Nothing to send", body: this.loading ? "Still loading." : "No differences." }); return; }
+    if (!agents().length) { notify({ title: "No agent to ask", body: "Start an agent in a terminal first.", level: "error" }); return; }
+    // The payload goes through a file the dialog reads and removes: a whole diff in the
+    // overlay's props jams the dialog.
+    const file = `${appHome()}/data/${MOD}/ask-${Date.now().toString(36)}.json`;
+    await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
+    await writeTextFile(file, JSON.stringify({ label: s.label, text: s.text, preview: s.lines.slice(0, 60), whole: Boolean(s.whole), space: this.space() }), null);
+    openOverlay({ mod: MOD, kind: "dialog", width: 660, height: 700, props: { ask: file } });
   }
 
   // ── the Ask dialog (this mod, opened as an overlay) ──
-  initAsk(ask, cx) {
-    this.ask = ask;
-    this.to = ask.agents[0]?.address;
-    this.note = TextareaState.new({ placeholder: "Your question or what to fix…", rows: 5 });
+  // Agents: those in the diff's space by default; "All agents" lists every one by activity.
+  initAsk(file, cx) {
+    this.dialog = true; this.ask = null;
+    this.note = TextareaState.new({ placeholder: "Your question, or what to fix or review…", rows: 5 });
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(file).catch(() => null);
+      exec("rm", ["-f", file]).catch(() => {});
+      this.ask = JSON.parse(text ?? "null");
+      if (!this.ask) { notify({ title: "Couldn't open Ask", body: "The selection was lost; try again.", level: "error" }); closeOverlay(props().overlay); return; }
+      const here = this.agentList().filter((g) => g.here);
+      // No agent in this space: the full list, and nothing picked for you.
+      this.showAll = here.length === 0;
+      this.to = here[0]?.address ?? null;
+      cx.notify();
+    });
     this.note.on("submit", () => this.sendAsk());
     this.handle = cx.focus_handle();
     this.note.focus();
     cx.timer.after(400, () => this.note.focus());
+    cx.timer.every(2000, (cx) => cx.notify());
   }
 
-  // Sent before the dialog closes: closing cancels its unfinished tasks.
-  sendAsk() {
+  // 0 active (working, blocked, done), 1 idle, 2 inactive (idle over INACTIVE_MS).
+  agentList() {
+    const now = Date.now();
+    const group = (a) => a.status !== "idle" ? 0 : a.since && now - a.since > INACTIVE_MS ? 2 : 1;
+    return agents().map((a) => ({ address: a.address, name: a.program?.name ?? a.app ?? "agent", status: a.status, since: a.since ?? 0,
+      where: [a.space_name, a.tab_name].filter(Boolean).join(" / "), here: a.space === this.ask.space, group: group(a) }))
+      .sort((x, y) => x.group - y.group || y.since - x.since);
+  }
+
+  // Sent before the dialog closes: closing cancels its unfinished tasks. A failed send keeps it open.
+  sendAsk(cx) {
     const note = this.note.value().trim();
     if (this.sending || !this.to) return;
-    this.sending = true;
+    this.sending = true; this.failed = null;
     const overlay = props().overlay, to = this.to;
-    const text = `${this.ask.text}\n\n${note || "What do you think of this?"}`;
+    const text = `${this.ask.text}\n\n${note || (this.ask.whole ? "Please review this diff." : "What do you think of this?")}`;
     hc(["send", to, text])
-      .then((r) => r?.code === 0 ? notify({ title: `Sent to ${to}`, body: this.ask.label })
-        : notify({ title: `Couldn't send to ${to}`, body: (r?.stderr || r?.stdout || "").trim(), level: "error" }))
-      .catch((e) => notify({ title: `Couldn't send to ${to}`, body: String(e?.message ?? e), level: "error" }))
-      .finally(() => closeOverlay(overlay));
+      .then((r) => {
+        if (r?.code === 0) { notify({ title: `Sent to ${to}`, body: this.ask.label }); closeOverlay(overlay); return; }
+        this.failed = (r?.stderr || r?.stdout || "").trim() || `hc send exited ${r?.code}`;
+      })
+      .catch((e) => { this.failed = String(e?.message ?? e); })
+      .finally(() => { this.sending = false; cx?.notify(); });
   }
 
   renderAsk(t) {
     const close = () => closeOverlay(props().overlay);
+    if (!this.ask) return v_flex().id("diff-ask").size_full().bg(t.popover).track_focus(this.handle);
     const mono = settings().font_family ?? "JetBrains Mono";
-    const body = this.ask.text.split("\n").slice(2, -1);
-    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
+    const all = this.agentList(), here = all.filter((g) => g.here), shown = this.showAll ? all : here;
+    const button = (id, text, primary, action, disabled) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
       .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
-      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
-      .hover((s) => s.opacity(0.88)).on_click(action).child(text);
-    const agentRow = (g) => h_flex().id(`to-${g.address}`).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium()
+      .when(Boolean(disabled), (e) => e.opacity(0.45)).when(!disabled, (e) => e.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(action))
+      .child(text);
+    const agentRow = (g) => h_flex().id(`to-${g.address}`).h(28).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
       .when(g.address === this.to, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.to = g.address; cx.notify(); })
+      .when(g.group === 2, (e) => e.opacity(0.6))
       .child(div().w(10).flex_none().text_color(t.accent).child(g.address === this.to ? "●" : ""))
-      .child(div().w(90).flex_none().font_family(mono).text_size(12).child(g.address))
+      .child(div().w(96).flex_none().font_family(mono).text_size(12).child(g.address))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(`${g.name} · ${g.where}`))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(g.status ?? ""));
+      .child(div().flex_none().text_size(11).text_color(g.status === "blocked" ? t.blocked : t.dim).child(g.status ?? ""));
+    const heading = (text) => div().flex_none().pt(6).pb(2).px(8).text_size(10.5).font_semibold().text_color(t.dim).child(text);
+    const rows = [];
+    if (this.showAll) {
+      ["Active", "Idle", "Inactive"].forEach((name, gi) => {
+        const members = shown.filter((g) => g.group === gi);
+        if (members.length) rows.push(heading(`${name} · ${members.length}`), ...members.map(agentRow));
+      });
+    } else rows.push(...shown.map(agentRow));
+    const toggle = div().id("ask-all").flex_none().px(8).py(2).rounded(6).text_size(11.5).cursor_pointer()
+      .text_color(t.accent).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.showAll = !this.showAll; cx.notify(); })
+      .child(this.showAll ? (here.length ? "Only this space" : "") : `All agents (${all.length})…`);
     return v_flex().id("diff-ask").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_color(t.foreground)
       .on_key_down((e, cx) => {
         if (e.key === "escape") close();
-        else if (e.keystroke === "cmd-enter") this.sendAsk();
+        else if (e.keystroke === "cmd-enter") this.sendAsk(cx);
         else return;
         cx.stop_propagation();
       })
       .child(h_flex().h(44).flex_none().px(18).items_center().border_b(1).border_color(t.border)
-        .child(div().flex_1().text_size(15).font_semibold().child("Ask an agent about this code")))
+        .child(div().flex_1().text_size(15).font_semibold().child(this.ask.whole ? "Ask an agent about this diff" : "Ask an agent about this code")))
       .child(v_flex().flex_1().min_h(0).px(18).py(14).gap(6)
         .child(div().flex_none().text_size(11.5).text_color(t.dim).truncate().child(this.ask.label))
         .child(v_flex().id("ask-code").flex_none().max_h(110).overflow_y_scroll().p(8).rounded(8).bg(t.background).border_1().border_color(t.border)
           .font_family(mono).text_size(11.5)
-          .children(body.slice(0, 40).map((l) => div().whitespace_nowrap().truncate()
+          .children(this.ask.preview.map((l) => div().flex_none().whitespace_nowrap().truncate()
             .text_color(l[0] === "+" ? t.ansi2 : l[0] === "-" ? t.ansi1 : l.startsWith("@@") ? t.dim : t.foreground).child(l || " "))))
-        .child(div().flex_none().pt(8).text_size(11.5).text_color(t.dim).child("Send to"))
-        .child(v_flex().id("ask-agents").flex_1().min_h(56).overflow_y_scroll().gap(1).children(this.ask.agents.map(agentRow)))
+        .child(h_flex().flex_none().pt(8).items_center()
+          .child(div().flex_1().text_size(11.5).text_color(t.dim).child(this.showAll ? "Send to · every agent, by activity" : "Send to · agents in this space"))
+          .when(this.showAll ? here.length > 0 : true, (e) => e.child(toggle)))
+        .child(v_flex().id("ask-agents").flex_1().min_h(56).overflow_y_scroll().gap(1)
+          .children(rows)
+          .when(!rows.length, (e) => e.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(this.showAll ? "No agents running." : "No agent in this space: see All agents."))))
         .child(div().flex_none().pt(8).text_size(11.5).text_color(t.dim).child("Comment"))
         .child(div().flex_none().p(8).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).child(Textarea.new(this.note))))
       .child(h_flex().h(52).flex_none().px(18).gap(8).items_center().border_t(1).border_color(t.border)
-        .child(div().flex_1().text_size(11).text_color(t.dim).child("⌘↵ send · Esc cancel"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(this.failed ? t.ansi1 : t.dim)
+          .child(this.failed ? `Not sent: ${this.failed}` : this.to ? "⌘↵ send · Esc cancel" : "Pick an agent · Esc cancel"))
         .child(button("ask-cancel", "Cancel", false, close))
-        .child(button("ask-send", this.sending ? "Sending…" : "Send", true, () => this.sendAsk())));
+        .child(button("ask-send", this.sending ? "Sending…" : "Send", true, (_e, cx) => this.sendAsk(cx), !this.to || this.sending)));
   }
 
   title() {
@@ -523,7 +589,7 @@ export default class GitDiff extends View {
   }
 
   render(cx) {
-    if (this.ask) return this.renderAsk(theme());
+    if (this.dialog) return this.renderAsk(theme());
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const stats = this.p.file ? this.what()
       : [this.ahead != null && !this.p.commit && !this.p.working ? `${this.ahead} commits ahead, ${this.behind} behind` : null, `${this.files.length} files`].filter(Boolean).join(" · ");
@@ -536,8 +602,8 @@ export default class GitDiff extends View {
       .on_mouse_down("left", () => this.handle.focus())
       .on_key_down((e, cx) => {
         if (sel && e.key === "escape") { this.sel = null; cx.notify(); }
-        else if (sel && e.key === "c") this.copySelection();
-        else if (sel && (e.key === "a")) this.askAgent();
+        else if (e.key === "c") this.copySelection();
+        else if (e.key === "a") this.askAgent();
         else if (e.key === "n" || e.key === "j") this.step(1, cx);
         else if (e.key === "p" || e.key === "k") this.step(-1, cx);
         else if (e.key === "r") this.load(cx);
@@ -549,6 +615,8 @@ export default class GitDiff extends View {
         .child(div().text_size(12).text_color(t.dim).flex_none().child(stats))
         .child(div().text_size(12).text_color(t.ansi2).flex_none().child(`+${add}`)).child(div().text_size(12).text_color(t.ansi1).flex_none().child(`−${del}`))
         .child(div().flex_1())
+        .child(this.button("copy", sel ? "Copy selection" : "Copy diff", false, t, () => this.copySelection()))
+        .child(this.button("ask", sel ? "Ask about selection…" : "Ask about diff…", true, t, () => this.askAgent()))
         .when(canWork, (e) => e.child(this.button("with-work", "Include uncommitted", this.withWork, t, (cx) => { this.withWork = !this.withWork; this.load(cx); })))
         .child((this.button("split", this.split() ? "View: Side by side" : "View: Inline", false, t, (cx) => { this.sel = null; setShared("herdr-tsugliani-diff.split", !this.split()); cx.notify(); })))
         .when(!this.p.file, (e) => e.child(this.button("fold-all", this.folded.size ? "Expand all" : "Collapse all", false, t, (cx) => {
@@ -579,7 +647,7 @@ export default class GitDiff extends View {
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .rounded(9).bg(t.popover).border_1().border_color(t.border).font_family(settings().ui_font_family ?? "Geist").text_size(12)
             .child(div().flex_1().min_w(0).truncate().child(sel?.label ?? ""))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child("line numbers select lines · ⌘C copy · a ask · Esc clear"))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("line numbers select lines · ⌘C copy · a ask · Esc clear (then Copy and Ask take the whole diff)"))
             .child(this.button("sel-copy", "Copy", false, t, () => this.copySelection()))
             .child(this.button("sel-ask", "Ask agent…", true, t, () => this.askAgent()))))
           .when(this.cut, (x) => x.child(div().absolute().bottom(8).right(16).px(8).py(4).rounded(6).bg(t.raised).text_size(11).text_color(t.dim).child(`Showing the first ${MAX_ROWS.toLocaleString()} lines`))))));

@@ -111,15 +111,24 @@ See [Install](#install) to open one from a shell.
 code to select characters (across lines too, within one file), double-click a
 word, triple-click a line, Shift-click to extend, click elsewhere or `Esc` to
 clear. Press on the line numbers instead to select whole lines. In the side by
-side view a selection stays on the side it started on. A bar then offers
-**Copy** (`⌘C`): the selected characters as plain text, or for whole lines a
-fenced `diff` block headed by the file and line numbers. **Ask agent…** (`a`)
-opens a dialog with the snippet (and the exact text you selected), the agents
-to send it to (those working in this repo and this space first), and a comment
-box; **Send** (`⌘↵`) types it all into that agent's terminal with `hc send`, so
-it answers in its own session. Works for agents on other machines too.
-Characters are placed by measuring the code font, so lines with tab characters
-can be off by a few columns.
+side view a selection stays on the side it started on. Characters are placed by
+measuring the code font, so lines with tab characters can be off by a few
+columns.
+
+**Copy** and **Ask about…** sit in the header (also `⌘C`/`c` and `a`). With a
+selection they take it; with none, the whole diff of the tab. Copy gives the
+selected characters as plain text, whole lines as a fenced `diff` block headed
+by the file and line numbers, or the raw diff. **Ask** opens a dialog with a
+preview, the agents to send to and a comment box; **Send** (`⌘↵`) types it all
+into that agent's terminal with `hc send`, so it answers in its own session (on
+another machine too). For a whole diff the message says what is compared, the
+git command that shows it and the file list, and includes the diff itself up to
+40,000 characters; past that the agent is told to run the command. The dialog
+lists the agents in the diff tab's space; **All agents…** lists every one,
+grouped Active (working, blocked, done), Idle and Inactive (idle over two
+hours, as in the agents list), most recent first. With no agent in the space it
+opens on the full list with none picked. A failed send keeps the dialog and your
+comment, and says why.
 
 **Auto-close.** A diff tab the Changes panel opened closes itself after 2
 minutes unseen: while you're on another tab or another space. One you're
