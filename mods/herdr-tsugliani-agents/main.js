@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { Restarter, RESTART_TICK_MS } from "./restart.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions, setBadge, notify } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions, setBadge, notify, terminalRows } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -134,12 +134,28 @@ export default class Agents extends View {
     if (!checking()) { this.badgeTick(); cx.timer.every(2000, () => this.badgeTick()); }
     // Idle Claude Code sessions restart onto an installed update and resume (restart.js).
     if (!checking()) {
-      this.restarter = new Restarter({ exec });
+      this.restarter = new Restarter({ exec, cursor: (cx, address) => this.cursorAt(cx, address) });
       cx.timer.every(RESTART_TICK_MS, (cx) => this.restarter.tick(cx, agents(), terminals(), window()?.active !== false).catch((e) => console.log(`restart: ${e}`)));
     }
     // Waits while the window is hidden (minimized, covered, another Space); render catches up.
     cx.timer.every(CORE_MS, (cx) => { if (window()?.visible === false) this.missed = true; else this.readCore(cx); });
     this.readCore(cx);
+  }
+
+  // Where the cursor is in a terminal: { col, line } (the text of its row), or null.
+  // Read from its view by selecting at the cursor, then cleared. terminals() only shows
+  // the selection on a later call, hence the pause. A selection the person made is left
+  // alone (null), and so is a terminal without a view.
+  async cursorAt(cx, address) {
+    const t = terminals().find((x) => x.address === address);
+    if (!t || t.selection) return null;
+    run("terminal.select", { terminal: address, at: "cursor" });
+    await cx.sleep(300);
+    const sel = terminals().find((x) => x.address === address)?.selection ?? null;
+    run("terminal.clear_selection", { terminal: address });
+    if (!sel) return null;
+    const row = terminalRows(address, sel.end.row, 1)?.rows?.[0];
+    return row ? { col: sel.end.col, line: row.cells.map((c) => c.text || " ").join("") } : null;
   }
 
   badgeTick() {

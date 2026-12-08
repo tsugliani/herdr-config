@@ -184,8 +184,10 @@ session, and only one that:
 
 - has been idle (or done, and you've looked at it) for 3 minutes, and isn't the
   pane you're on while Herdr is the app in front;
-- has nothing in its prompt. `/exit` would lose a draft, and greyed-out suggested
-  prompts look the same, so those wait too;
+- has nothing in its prompt but a greyed-out suggested prompt. `/exit` would lose
+  a draft; a suggestion is told apart by the cursor, which sits before it (after
+  typed text). That needs the terminal's view: one Herdr hasn't shown since it
+  started still waits;
 - has no sub-agents running, and no background shell started in the last hour.
   Shells older than that count as stuck and are killed, with what runs under
   them, just before `/exit`;

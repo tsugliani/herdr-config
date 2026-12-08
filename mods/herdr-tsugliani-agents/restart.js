@@ -9,7 +9,10 @@
 //   - its footer says "Update installed" (Claude Code downloaded a newer version)
 //   - it is idle, or done and already looked at, for IDLE_MS, and it isn't the pane you're
 //     looking at (focused while the Herdr window is the active one)
-//   - its prompt is empty: no draft, which /exit would throw away
+//   - its prompt is empty: no draft, which /exit would throw away. Claude Code's grey
+//     suggested prompt reads like a draft in plain text; it is told apart by the cursor,
+//     which sits before a suggestion and after typed text (api.cursor: main.js reads it
+//     from the terminal's view). Without a view to ask, it counts as a draft.
 //   - it runs no shell started in the last hour (a background command) and has no live
 //     sub-agents. Shells older than OLD_SHELL_S count as stuck: they are killed, with what
 //     runs under them, just before /exit.
@@ -27,7 +30,7 @@
 // HC_TERMINAL_ID), `hc send` delivers the text as a message from that terminal
 // (<hc from="t3">/exit</hc>) instead of typing it, and Claude Code doesn't run it.
 //
-// No herdr import, so node --test can load it: main.js hands in { exec }.
+// No herdr import, so node --test can load it: main.js hands in { exec, cursor }.
 
 export const RESTART_TICK_MS = 60000;
 const IDLE_MS = 3 * 60000;
@@ -111,8 +114,17 @@ export function readScreen(text) {
   if (end >= lines.length) return { ok: false, why: "no prompt" };
   const typed = lines.slice(p, end).join("\n").replace(/^❯/, "").trim();
   if (!/Update installed/.test(lines[p - 2] ?? "")) return { ok: false, why: "no update" };
-  if (typed) return { ok: false, why: "draft" };
+  if (typed) return { ok: false, why: "draft", typed };
   return { ok: true };
+}
+
+// The text in the prompt is Claude Code's grey suggestion, not a draft: a single line with
+// the cursor still at its start, right after "❯ ". `cur`: { col, line }, the cursor's
+// column and the text of its row (null when it couldn't be read).
+export function isSuggestion(cur, typed) {
+  if (!cur || !typed || typed.includes("\n") || !Number.isInteger(cur.col)) return false;
+  const line = String(cur.line ?? "");
+  return /^❯/.test(line) && cur.col <= 2 && line.slice(1).trim() === typed;
 }
 
 // Prints the session file of `pid`, then a line per child process: pid, elapsed
@@ -222,7 +234,12 @@ export class Restarter {
     const r = await hc(["read", address, "--json"]).catch(() => null);
     let text = null;
     try { text = JSON.parse(r?.stdout ?? "").text; } catch { return false; }
-    if (!readScreen(text).ok) return false;
+    const screen = readScreen(text);
+    if (!screen.ok) {
+      if (screen.why !== "draft" || !this.api.cursor) return false;
+      const cur = await this.api.cursor(cx, address).catch(() => null);
+      if (!isSuggestion(cur, screen.typed)) return false;
+    }
     const pr = await exec("sh", ["-c", PROBE, "sh", String(g.foreground.pid)], { on }).catch(() => null);
     const probe = pr?.code === 0 ? readProbe(pr.stdout) : null;
     if (!probe?.sessionId || !/^[0-9a-f-]{36}$/.test(probe.sessionId) || busyShells(probe.shells).length) return false;

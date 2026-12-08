@@ -1,7 +1,7 @@
 // node --test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { relaunch, readScreen, readProbe, settled, atShell, EXIT_QUESTION, seconds, busyShells } from "../mods/herdr-tsugliani-agents/restart.js";
+import { relaunch, readScreen, readProbe, settled, atShell, EXIT_QUESTION, seconds, busyShells, isSuggestion } from "../mods/herdr-tsugliani-agents/restart.js";
 
 const SID = "c10da1f0-0084-4535-aced-21f27879dd35";
 const RULE = "─".repeat(60);
@@ -47,6 +47,18 @@ test("a draft, no update or no prompt box keeps it running", () => {
   assert.equal(readScreen(screen("new task? /clear to save 124k tokens", "❯")).why, "no update");
   assert.equal(readScreen("just a shell $").why, "no prompt");
   assert.equal(readScreen(["x", RULE, "❯"].join("\n")).why, "no prompt");
+});
+
+test("a grey suggestion has the cursor at its start; typed text has it at the end", () => {
+  const typed = readScreen(screen("✔ Update installed · Restart to update", "❯\u00a0look at the zcli gaps")).typed;
+  assert.equal(typed, "look at the zcli gaps");
+  const line = "❯\u00a0look at the zcli gaps" + " ".repeat(40);
+  assert.equal(isSuggestion({ col: 2, line }, typed), true);
+  assert.equal(isSuggestion({ col: 23, line }, typed), false);
+  assert.equal(isSuggestion(null, typed), false);
+  assert.equal(isSuggestion({ col: 2, line: "  second line" }, typed), false);
+  assert.equal(isSuggestion({ col: 2, line: "❯ something else" }, typed), false);
+  assert.equal(isSuggestion({ col: 2, line: "❯ first line" }, "first line\n  second line"), false);
 });
 
 test("the probe reads the session file and the shells under Claude, with their age", () => {
