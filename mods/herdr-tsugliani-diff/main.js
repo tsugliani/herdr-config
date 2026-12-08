@@ -1,11 +1,10 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea, EditorState, Editor } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, props, exec, theme, settings, nextCommand, shared, setShared, run, agents, openOverlay, closeOverlay, notify } from "herdr";
 import { MAX_ROWS, parse, pairRows, TABS, CLOSE_AFTER_MS, idleVerdict, registered } from "./diff.js";
 
 // A diff as a tab: `git diff <base>...HEAD` by default, inline or side by side.
-// props: { folder?, on?, base?, compare? ("HEAD"), withWork?, commit?, working?, file?, preview?, text? }
-// text: start in the Text view (selectable); otherwise the last choice, kept for every tab.
+// props: { folder?, on?, base?, compare? ("HEAD"), withWork?, commit?, working?, file?, preview? }
 // Without a folder it uses the space's first terminal; without a base, main/master.
 // file: only that file. preview: a token; the tab then shows what the Changes panel
 // last put in shared("herdr-tsugliani-diff.preview") with that token.
@@ -61,10 +60,8 @@ export default class GitDiff extends View {
     this.p = p; this.files = []; this.all = []; this.rows = []; this.pairs = []; this.folded = new Set(); this.gen = 0;
     this.withWork = Boolean(p.withWork);
     this.handle = cx.focus_handle(); this.scroll = VirtualListScrollHandle.new();
-    // The Text view: the raw diff in a read-only editor, for real mouse selection and ⌘C.
-    this.textState = EditorState.new({ language: "diff", readonly: true, line_numbers: false, folding: false, soft_wrap: false,
-      font_family: settings().font_family ?? "JetBrains Mono", font_size: 12 });
-    this.textState.set_value("");
+    // ⌘C copies the selected lines: bound in this view's key context, ahead of the app's own ⌘C.
+    cx.bind_keys([{ keystroke: "cmd-c", action: "herdr_diff_copy", context: "HerdrDiff" }]);
     this.load(cx);
     cx.timer.every(10000, (cx) => this.poll(cx));
     this.lastSeen = Date.now();
@@ -189,7 +186,6 @@ export default class GitDiff extends View {
           }
         }
         if (!live()) return;
-        this.textState.set_value(text);
         const { files, rows, cut } = parse(text);
         this.files = files; this.all = rows; this.cut = cut;
         const paths = new Set(files.map((f) => f.path));
@@ -210,7 +206,6 @@ export default class GitDiff extends View {
   }
 
   split() { return shared("herdr-tsugliani-diff.split") === true; }
-  textMode() { return this.p.text ?? shared("herdr-tsugliani-diff.text") === true; }
   shown() { return this.split() ? this.pairs : this.rows; }
   at(file) { return this.split() ? file.atPair : file.at; }
 
@@ -231,16 +226,38 @@ export default class GitDiff extends View {
     this.jump(this.files[Math.max(0, Math.min(this.files.length - 1, (i < 0 ? -1 : i) + delta))], cx);
   }
 
-  // ── line selection: click a line, Shift-click another of the same file ──
-  pick(i, cx) {
-    const row = this.shown()[i];
-    if (!row || row.kind === "file" || row.kind === "meta") return;
+  // ── line selection: press and drag over lines, or click one and Shift-click another ──
+  indexAt(e) {
+    const i = Math.floor((this.scroll.offset().y + e.local_position.y) / ROW_H);
+    return Math.max(0, Math.min(this.shown().length - 1, i));
+  }
+
+  selectable(row) { return row && row.kind !== "file" && row.kind !== "meta"; }
+
+  pressAt(e, cx) {
+    const i = this.indexAt(e), row = this.shown()[i];
+    if (!this.selectable(row)) return;
     const s = this.sel;
-    if (this.shift && s && this.shown()[s.from]?.file === row.file) s.to = i;
-    else if (s && s.from === i && s.to === i) this.sel = null;
+    // Shift extends a selection in the same file; pressing the lone selected line clears it.
+    if (e.modifiers?.shift && s && this.shown()[s.from]?.file === row.file) s.to = i;
+    else if (s && s.from === i && s.to === i) { this.sel = null; cx.notify(); return; }
     else this.sel = { from: i, to: i };
+    this.dragging = true;
     cx.notify();
   }
+
+  dragTo(e, cx) {
+    if (!this.dragging || !this.sel) return;
+    if (e.pressed_button !== "left") { this.dragging = false; return; }
+    let i = this.indexAt(e);
+    const rows = this.shown(), file = rows[this.sel.from]?.file;
+    // Stays within the file it started in.
+    while (i !== this.sel.from && rows[i]?.file !== file) i += i > this.sel.from ? -1 : 1;
+    while (i !== this.sel.from && !this.selectable(rows[i])) i += i > this.sel.from ? -1 : 1;
+    if (i !== this.sel.to) { this.sel.to = i; cx.notify(); }
+  }
+
+  release(_cx) { this.dragging = false; }
 
   selected() {
     if (!this.sel) return null;
@@ -272,21 +289,12 @@ export default class GitDiff extends View {
       .map(({ a }) => ({ address: a.address, name: a.program?.name ?? a.app ?? "agent", where: [a.space_name, a.tab_name].filter(Boolean).join(" / "), status: a.status }));
   }
 
-  // In the Text view: what was copied last (select, ⌘C), as the snippet.
-  async askCopied() {
-    const r = await exec("pbpaste", []).catch(() => null);
-    const clip = (r?.stdout ?? "").replace(/\s+$/, "");
-    if (!clip) { notify({ title: "Nothing copied", body: "Select lines with the mouse and press ⌘C first.", level: "error" }); return; }
-    const label = this.p.file ?? this.what();
-    this.askAgent({ label, text: `${label} (${this.what()}, in ${this.root}):\n\`\`\`diff\n${clip}\n\`\`\`` });
-  }
-
   askAgent(given) {
     const s = given ?? this.selected();
     if (!s) return;
     const list = this.candidates();
     if (!list.length) { notify({ title: "No agent to ask", body: "Start an agent in a terminal first.", level: "error" }); return; }
-    openOverlay({ mod: MOD, kind: "dialog", width: 600, height: 500, props: { ask: { label: s.label, text: s.text, agents: list.slice(0, 6) } } });
+    openOverlay({ mod: MOD, kind: "dialog", width: 640, height: 580, props: { ask: { label: s.label, text: s.text, agents: list.slice(0, 6) } } });
   }
 
   // ── the Ask dialog (this mod, opened as an overlay) ──
@@ -339,15 +347,15 @@ export default class GitDiff extends View {
       .child(h_flex().h(44).flex_none().px(18).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().text_size(15).font_semibold().child("Ask an agent about this code")))
       .child(v_flex().flex_1().min_h(0).px(18).py(14).gap(6)
-        .child(div().text_size(11.5).text_color(t.dim).truncate().child(this.ask.label))
-        .child(v_flex().id("ask-code").max_h(110).overflow_y_scroll().p(8).rounded(8).bg(t.background).border_1().border_color(t.border)
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).truncate().child(this.ask.label))
+        .child(v_flex().id("ask-code").flex_none().max_h(110).overflow_y_scroll().p(8).rounded(8).bg(t.background).border_1().border_color(t.border)
           .font_family(mono).text_size(11.5)
           .children(body.slice(0, 40).map((l) => div().whitespace_nowrap().truncate()
             .text_color(l[0] === "+" ? t.ansi2 : l[0] === "-" ? t.ansi1 : l.startsWith("@@") ? t.dim : t.foreground).child(l || " "))))
-        .child(div().pt(8).text_size(11.5).text_color(t.dim).child("Send to"))
-        .child(v_flex().gap(1).children(this.ask.agents.map(agentRow)))
-        .child(div().pt(8).text_size(11.5).text_color(t.dim).child("Comment"))
-        .child(div().p(8).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).child(Textarea.new(this.note))))
+        .child(div().flex_none().pt(8).text_size(11.5).text_color(t.dim).child("Send to"))
+        .child(v_flex().id("ask-agents").flex_1().min_h(56).overflow_y_scroll().gap(1).children(this.ask.agents.map(agentRow)))
+        .child(div().flex_none().pt(8).text_size(11.5).text_color(t.dim).child("Comment"))
+        .child(div().flex_none().p(8).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).child(Textarea.new(this.note))))
       .child(h_flex().h(52).flex_none().px(18).gap(8).items_center().border_t(1).border_color(t.border)
         .child(div().flex_1().text_size(11).text_color(t.dim).child("⌘↵ send · Esc cancel"))
         .child(button("ask-cancel", "Cancel", false, close))
@@ -433,18 +441,15 @@ export default class GitDiff extends View {
       : [this.ahead != null && !this.p.commit && !this.p.working ? `${this.ahead} commits ahead, ${this.behind} behind` : null, `${this.files.length} files`].filter(Boolean).join(" · ");
     const rows = this.shown();
     const canWork = !this.p.commit && !this.p.working && this.compare === "HEAD";
-    const text = this.textMode();
-    const sel = text ? null : this.selected();
+    const sel = this.selected();
     return v_flex().id("herdr-tsugliani-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.handle)
-      // Not in the Text view: the editor keeps the keyboard there, for ⌘C.
-      .on_mouse_down("left", () => { if (!this.textMode()) this.handle.focus(); })
-      .on_modifiers_changed((e) => { this.shift = e.modifiers.shift; })
+      .key_context("HerdrDiff")
+      .on_action("herdr_diff_copy", () => this.copySelection())
+      .on_mouse_down("left", () => this.handle.focus())
       .on_key_down((e, cx) => {
-        this.shift = e.modifiers.shift;
         if (sel && e.key === "escape") { this.sel = null; cx.notify(); }
         else if (sel && e.key === "c") this.copySelection();
-        else if (sel && e.key === "a") this.askAgent();
-        else if (this.textMode()) return;
+        else if (sel && (e.key === "a")) this.askAgent();
         else if (e.key === "n" || e.key === "j") this.step(1, cx);
         else if (e.key === "p" || e.key === "k") this.step(-1, cx);
         else if (e.key === "r") this.load(cx);
@@ -457,31 +462,31 @@ export default class GitDiff extends View {
         .child(div().text_size(12).text_color(t.ansi2).flex_none().child(`+${add}`)).child(div().text_size(12).text_color(t.ansi1).flex_none().child(`−${del}`))
         .child(div().flex_1())
         .when(canWork, (e) => e.child(this.button("with-work", "Include uncommitted", this.withWork, t, (cx) => { this.withWork = !this.withWork; this.load(cx); })))
-        .when(!text, (e) => e.child(this.button("split", this.split() ? "View: Side by side" : "View: Inline", false, t, (cx) => { this.sel = null; setShared("herdr-tsugliani-diff.split", !this.split()); cx.notify(); })))
-        .child(this.button("text", "Text", text, t, (cx) => { this.sel = null; delete this.p.text; setShared("herdr-tsugliani-diff.text", !text); cx.notify(); }))
-        .when(!this.p.file && !text, (e) => e.child(this.button("fold-all", this.folded.size ? "Expand all" : "Collapse all", false, t, (cx) => {
+        .child((this.button("split", this.split() ? "View: Side by side" : "View: Inline", false, t, (cx) => { this.sel = null; setShared("herdr-tsugliani-diff.split", !this.split()); cx.notify(); })))
+        .when(!this.p.file, (e) => e.child(this.button("fold-all", this.folded.size ? "Expand all" : "Collapse all", false, t, (cx) => {
           if (this.folded.size) this.folded.clear(); else this.files.forEach((f) => this.folded.add(f.path));
           this.layoutRows(); cx.notify();
         })))
         .child(this.button("reload", this.loading ? "Loading…" : "Refresh", false, t, (cx) => this.load(cx))))
       .when(Boolean(this.error), (e) => e.child(div().p(16).text_color(t.ansi1).child(this.error)))
-      .when(!this.error && text, (e) => e.child(v_flex().flex_1().min_h(0).relative()
-        .child(div().flex_1().min_h(0).child(Editor.new(this.textState).size_full()))
-        .child(h_flex().h(38).flex_none().px(12).gap(8).items_center().border_t(1).border_color(t.border).bg(t.chrome).text_size(12)
-          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child("Select with the mouse · ⌘C copies · Ask agent… sends what you copied"))
-          .child(this.button("text-ask", "Ask agent…", true, t, () => this.askCopied())))))
-      .when(!this.error && !text, (e) => e.child(h_flex().flex_1().min_h(0)
-        .child(div().flex_1().min_w(0).h_full().relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
+      .when(!this.error, (e) => e.child(h_flex().flex_1().min_h(0)
+        .child(div().id("diff-body").flex_1().min_w(0).h_full().relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
+          // Press and drag to select lines: the row under the pointer comes from the list's scroll offset.
+          .on_mouse_down("left", (e, cx) => this.pressAt(e, cx))
+          .on_window_mouse_move((e, cx) => this.dragTo(e, cx))
+          .on_window_mouse_up("left", (_e, cx) => this.release(cx))
           .child(v_virtual_list("diff-rows", rows.length, ROW_H, (i) => String(i),
             (range) => rows.slice(range.start, range.end).map((row, k) => this.mark(this.row(row, t), range.start + k, sel, t)))
-            .on_item_click((key, cx) => { const row = this.shown()[Number(key)]; if (row?.kind === "file") this.fold(row.file, cx); else this.pick(Number(key), cx); })
+            .on_item_click((key, cx) => { const row = this.shown()[Number(key)]; if (row?.kind === "file") this.fold(row.file, cx); })
             .track_scroll(this.scroll).size_full())
           .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
           .when(!rows.length, (x) => x.child(div().absolute().top(12).left(16).text_color(t.dim).child(this.loading ? "Loading…" : "No differences")))
-          .when(Boolean(sel), (x) => x.child(h_flex().absolute().bottom(10).left(16).right(16).h(38).px(12).gap(8).items_center()
+          .when(Boolean(sel), (x) => x.child(h_flex().id("sel-bar").absolute().bottom(10).left(16).right(16).h(38).px(12).gap(8).items_center()
+            // Its presses aren't the list's: they'd select the row under the bar.
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .rounded(9).bg(t.popover).border_1().border_color(t.border).font_family(settings().ui_font_family ?? "Geist").text_size(12)
             .child(div().flex_1().min_w(0).truncate().child(sel?.label ?? ""))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child("⇧-click extends · c copy · a ask · Esc clear"))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("drag or ⇧-click to extend · ⌘C copy · a ask · Esc clear"))
             .child(this.button("sel-copy", "Copy", false, t, () => this.copySelection()))
             .child(this.button("sel-ask", "Ask agent…", true, t, () => this.askAgent()))))
           .when(this.cut, (x) => x.child(div().absolute().bottom(8).right(16).px(8).py(4).rounded(6).bg(t.raised).text_size(11).text_color(t.dim).child(`Showing the first ${MAX_ROWS.toLocaleString()} lines`))))));
