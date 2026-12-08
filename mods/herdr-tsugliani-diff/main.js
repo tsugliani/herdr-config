@@ -21,13 +21,27 @@ const ROW_H = 22;
 const MOD = "herdr-tsugliani-diff";
 // hc without the HC_* variables of the terminal Herdr was started from.
 const HC = 'for v in $(env | sed -n "s/^\\(HC_[A-Za-z0-9_]*\\)=.*/\\1/p"); do unset "$v"; done; H=$(command -v hc || echo "$HOME/.local/bin/hc"); exec "$H" "$@"';
-const hc = (args) => exec("sh", ["-c", HC, "sh", ...args], { timeout: 15000 });
-// Through a file: a whole diff is too big for a command line.
-async function copyText(text) {
-  const file = `${appHome()}/data/${MOD}/clip-${Date.now().toString(36)}.txt`;
+// hc send <terminal> <text of a file>: the message is read from the file, not passed on a command line.
+// hc holds a send while a person's draft sits in that prompt (draft_wait, 60 s by default).
+const SEND = 'f="$2"; m=$(cat "$f"); rm -f "$f"; set -- "$1" "$m"; ' + HC.replace('exec "$H" "$@"', 'exec "$H" send "$@"');
+async function hcSend(to, text) {
+  const file = `${appHome()}/data/${MOD}/send-${tmpId()}.txt`;
   await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
   await writeTextFile(file, text, null);
-  const r = await exec("sh", ["-c", 'pbcopy < "$1"; s=$?; rm -f "$1"; exit $s', "sh", file]);
+  return exec("sh", ["-c", SEND, "sh", to, file], { timeout: 120000 });
+}
+const tmpId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+// Through files: a whole diff is too big for a command line, and writeTextFile takes at most
+// 1 MiB, so a long text goes in pieces (250,000 characters are under 1 MiB in UTF-8).
+async function copyText(text) {
+  const id = tmpId(), files = [];
+  await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
+  for (let at = 0, n = 0; at < text.length || n === 0; at += 250000, n++) {
+    const file = `${appHome()}/data/${MOD}/clip-${id}-${String(n).padStart(4, "0")}.txt`;
+    await writeTextFile(file, text.slice(at, at + 250000), null);
+    files.push(file);
+  }
+  const r = await exec("sh", ["-c", 'cat "$@" | pbcopy; s=$?; rm -f "$@"; exit $s', "sh", ...files]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "pbcopy failed");
 }
 // A whole diff longer than this is described, not pasted: hc send types it into the agent's prompt.
@@ -357,21 +371,26 @@ export default class GitDiff extends View {
 
   // Nothing selected: the whole diff of this tab. Its header says what it is and how to get it.
   wholeDiff() {
-    if (!this.raw || !this.files.length) return null;
+    if (this.loading || this.error || !this.raw || !this.files.length) return null;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const list = this.files.map((f) => `  ${f.status} ${f.path} (+${f.add} −${f.del})`).join("\n");
+    const LIST_MAX = 60;
+    const list = this.files.slice(0, LIST_MAX).map((f) => `  ${f.status} ${f.path} (+${f.add} −${f.del})`).join("\n") +
+      (this.files.length > LIST_MAX ? `\n  … and ${this.files.length - LIST_MAX} more files` : "");
     const head = `The diff of ${this.what()} in ${this.root}${this.on ? ` on ${this.on}` : ""}: ${this.files.length} files, +${add} −${del}.\n` +
       `Command: ${this.cmd}${this.p.working ? " (new untracked files are not in its output)" : ""}\nFiles:\n${list}`;
-    const raw = this.raw.replace(/\s+$/, "");
-    const text = raw.length <= SEND_MAX ? `${head}\n\n\`\`\`diff\n${raw}\n\`\`\``
+    const raw = this.raw.replace(/\s+$/, ""), fits = raw.length <= SEND_MAX;
+    const text = fits ? `${head}\n\n\`\`\`diff\n${raw}\n\`\`\``
       : `${head}\n\nThe diff is ${raw.split("\n").length.toLocaleString()} lines, too long to paste here: run the command above to read it.`;
-    return { whole: true, plain: raw, text, label: `Whole diff: ${this.what()} · ${this.files.length} files`, lines: raw.split("\n") };
+    // Too long to paste: the preview shows the message the agent gets instead.
+    return { whole: true, plain: raw, text, lines: (fits ? raw : text).split("\n"),
+      label: `Whole diff: ${this.what()} · ${this.files.length} files${fits ? "" : " · too long to paste: the agent gets the command and file list"}` };
   }
 
   // Characters: just them, as text. Lines: the fenced diff snippet. Nothing: the whole diff.
   copySelection() {
+    if (this.loading || this.error) { notify({ title: "Nothing to copy", body: this.loading ? "Still loading." : this.error }); return; }
     const s = this.selected() ?? this.wholeDiff();
-    if (!s) { notify({ title: "Nothing to copy", body: this.loading ? "Still loading." : "No differences." }); return; }
+    if (!s) { notify({ title: "Nothing to copy", body: "No differences." }); return; }
     copyText(s.plain ?? s.text).then(() => notify({ title: "Copied", body: s.label }))
       .catch((e) => notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }));
   }
@@ -383,13 +402,18 @@ export default class GitDiff extends View {
     return (id ? spaces().find((sp) => sp.tabs.some((x) => x.id === id)) : null)?.id ?? spaces().find((sp) => sp.active)?.id ?? null;
   }
 
-  async askAgent() {
+  askAgent() {
+    this.openAsk().catch((e) => notify({ title: "Couldn't open Ask", body: String(e?.message ?? e), level: "error" }));
+  }
+
+  async openAsk() {
+    if (this.loading || this.error) { notify({ title: "Nothing to send", body: this.loading ? "Still loading." : this.error }); return; }
     const s = this.selected() ?? this.wholeDiff();
-    if (!s) { notify({ title: "Nothing to send", body: this.loading ? "Still loading." : "No differences." }); return; }
+    if (!s) { notify({ title: "Nothing to send", body: "No differences." }); return; }
     if (!agents().length) { notify({ title: "No agent to ask", body: "Start an agent in a terminal first.", level: "error" }); return; }
     // The payload goes through a file the dialog reads and removes: a whole diff in the
     // overlay's props jams the dialog.
-    const file = `${appHome()}/data/${MOD}/ask-${Date.now().toString(36)}.json`;
+    const file = `${appHome()}/data/${MOD}/ask-${tmpId()}.json`;
     await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
     await writeTextFile(file, JSON.stringify({ label: s.label, text: s.text, preview: s.lines.slice(0, 60), whole: Boolean(s.whole), space: this.space() }), null);
     openOverlay({ mod: MOD, kind: "dialog", width: 660, height: 700, props: { ask: file } });
@@ -434,7 +458,7 @@ export default class GitDiff extends View {
     this.sending = true; this.failed = null;
     const overlay = props().overlay, to = this.to;
     const text = `${this.ask.text}\n\n${note || (this.ask.whole ? "Please review this diff." : "What do you think of this?")}`;
-    hc(["send", to, text])
+    hcSend(to, text)
       .then((r) => {
         if (r?.code === 0) { notify({ title: `Sent to ${to}`, body: this.ask.label }); closeOverlay(overlay); return; }
         this.failed = (r?.stderr || r?.stdout || "").trim() || `hc send exited ${r?.code}`;
@@ -601,9 +625,11 @@ export default class GitDiff extends View {
       .on_action("herdr_diff_copy", () => this.copySelection())
       .on_mouse_down("left", () => this.handle.focus())
       .on_key_down((e, cx) => {
+        // c and a alone, not ⌘A, ctrl-A and the like.
+        const m = e.modifiers ?? {}, bare = !m.platform && !m.control && !m.alt;
         if (sel && e.key === "escape") { this.sel = null; cx.notify(); }
-        else if (e.key === "c") this.copySelection();
-        else if (e.key === "a") this.askAgent();
+        else if (bare && e.key === "c") this.copySelection();
+        else if (bare && e.key === "a") this.askAgent();
         else if (e.key === "n" || e.key === "j") this.step(1, cx);
         else if (e.key === "p" || e.key === "k") this.step(-1, cx);
         else if (e.key === "r") this.load(cx);
