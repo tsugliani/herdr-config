@@ -107,16 +107,19 @@ previous file, `r` refreshes. Diff tabs reload when the branches or your
 uncommitted work change, and uncommitted diffs include new, untracked files.
 See [Install](#install) to open one from a shell.
 
-**Select lines with the mouse, copy them, ask an agent.** Press on a line and
-drag to select a range (it stays within one file); Shift-click extends it; press
-the lone selected line again, or `Esc`, to clear. Whole lines are selected, not
-characters: the diff is a list of rows, not text. A bar then offers **Copy**
-(`⌘C`): the lines as a fenced `diff` block headed by the file and line numbers.
-**Ask agent…** (`a`) opens a dialog with the snippet, the agents to send it to
-(those working in this repo and this space first), and a comment box; **Send**
-(`⌘↵`) types the snippet and your comment into that agent's terminal with
-`hc send`, so it answers in its own session. Works for agents on other machines
-too.
+**Select with the mouse, copy, ask an agent.** It works like text: drag over the
+code to select characters (across lines too, within one file), double-click a
+word, triple-click a line, Shift-click to extend, click elsewhere or `Esc` to
+clear. Press on the line numbers instead to select whole lines. In the side by
+side view a selection stays on the side it started on. A bar then offers
+**Copy** (`⌘C`): the selected characters as plain text, or for whole lines a
+fenced `diff` block headed by the file and line numbers. **Ask agent…** (`a`)
+opens a dialog with the snippet (and the exact text you selected), the agents
+to send it to (those working in this repo and this space first), and a comment
+box; **Send** (`⌘↵`) types it all into that agent's terminal with `hc send`, so
+it answers in its own session. Works for agents on other machines too.
+Characters are placed by measuring the code font, so lines with tab characters
+can be off by a few columns.
 
 **Auto-close.** A diff tab the Changes panel opened closes itself after 2
 minutes unseen: while you're on another tab or another space. One you're

@@ -226,50 +226,125 @@ export default class GitDiff extends View {
     this.jump(this.files[Math.max(0, Math.min(this.files.length - 1, (i < 0 ? -1 : i) + delta))], cx);
   }
 
-  // ── line selection: press and drag over lines, or click one and Shift-click another ──
-  indexAt(e) {
-    const i = Math.floor((this.scroll.offset().y + e.local_position.y) / ROW_H);
-    return Math.max(0, Math.min(this.shown().length - 1, i));
+  // ── selection, like text: drag over the code selects characters, double-click a word,
+  // triple-click a line; the gutter (line numbers) selects whole lines. ──
+  // sel: { mode: "char" | "line", side: null | "left" | "right", a: {i, col}, b: {i, col} }.
+
+  // The code's left edge in a row, in the list's own units.
+  codeLeft(row, side, width) {
+    if (side === "right") return (width - 1) / 2 + 1 + 60;
+    if (side === "left") return 60;
+    return row?.kind === "@" ? 92 : 100;
+  }
+
+  // Where a pointer is: the row, the side (split view), and the character boundary under it.
+  hit(e, side) {
+    const z = Number(settings().zoom) || 1, rows = this.shown();
+    const x = e.local_position.x / z, y = e.local_position.y / z;
+    const width = (e.bounds?.width ?? this.bodyWidth ?? 0) / z;
+    const i = Math.max(0, Math.min(rows.length - 1, Math.floor((this.scroll.offset().y + y) / ROW_H)));
+    const row = rows[i];
+    if (side === undefined) side = row?.kind === "pair" ? (x < (width - 1) / 2 ? "left" : "right") : null;
+    const left = this.codeLeft(row, side, width), cw = this.charWidth || 7.2;
+    return { i, side, gutter: x < left, col: Math.max(0, Math.round((x - left) / cw)), at: Math.max(0, Math.floor((x - left) / cw)), scrollbar: x > width - 12 };
+  }
+
+  // A row's code on one side: what selection is measured against.
+  codeOf(row, side) {
+    if (!row) return null;
+    if (row.kind === "pair") return (side === "left" ? row.left : row.right)?.text ?? null;
+    if (row.kind === "+" || row.kind === "-" || row.kind === " " || row.kind === "@") return row.text;
+    return null;
   }
 
   selectable(row) { return row && row.kind !== "file" && row.kind !== "meta"; }
 
   pressAt(e, cx) {
-    const i = this.indexAt(e), row = this.shown()[i];
-    if (!this.selectable(row)) return;
+    if (!e.local_position) return;
+    const h = this.hit(e), rows = this.shown(), row = rows[h.i];
+    if (h.scrollbar || !this.selectable(row)) return;
     const s = this.sel;
-    // Shift extends a selection in the same file; pressing the lone selected line clears it.
-    if (e.modifiers?.shift && s && this.shown()[s.from]?.file === row.file) s.to = i;
-    else if (s && s.from === i && s.to === i) { this.sel = null; cx.notify(); return; }
-    else this.sel = { from: i, to: i };
+    if (e.modifiers?.shift && s && rows[s.a.i]?.file === row.file) {
+      s.b = { i: h.i, col: s.mode === "char" ? (h.side === s.side || !s.side ? h.col : 0) : 0 };
+    } else if (h.gutter || e.click_count >= 3) {
+      // Pressing the lone selected line's number again clears it.
+      if (h.gutter && s?.mode === "line" && s.a.i === h.i && s.b.i === h.i) { this.sel = null; cx.notify(); return; }
+      this.sel = { mode: "line", side: null, a: { i: h.i, col: 0 }, b: { i: h.i, col: 0 } };
+    } else if (e.click_count === 2) {
+      const code = this.codeOf(row, h.side) ?? "";
+      let lo = Math.min(h.at, Math.max(0, code.length - 1)), hi = lo + 1;
+      if (/[\w$]/.test(code[lo] ?? "")) {
+        while (lo > 0 && /[\w$]/.test(code[lo - 1])) lo--;
+        while (hi < code.length && /[\w$]/.test(code[hi])) hi++;
+      }
+      this.sel = { mode: "char", side: h.side, a: { i: h.i, col: lo }, b: { i: h.i, col: hi } };
+      this.dragging = false; cx.notify(); return;
+    } else {
+      this.sel = { mode: "char", side: h.side, a: { i: h.i, col: h.col }, b: { i: h.i, col: h.col } };
+    }
     this.dragging = true;
     cx.notify();
   }
 
   dragTo(e, cx) {
-    if (!this.dragging || !this.sel) return;
-    if (e.pressed_button !== "left") { this.dragging = false; return; }
-    let i = this.indexAt(e);
-    const rows = this.shown(), file = rows[this.sel.from]?.file;
+    if (!this.dragging || !this.sel || !e.local_position) return;
+    if (e.pressed_button !== "left") return this.release(cx);
+    const s = this.sel, h = this.hit(e, s.mode === "char" ? s.side : undefined), rows = this.shown(), file = rows[s.a.i]?.file;
+    let i = h.i;
     // Stays within the file it started in.
-    while (i !== this.sel.from && rows[i]?.file !== file) i += i > this.sel.from ? -1 : 1;
-    while (i !== this.sel.from && !this.selectable(rows[i])) i += i > this.sel.from ? -1 : 1;
-    if (i !== this.sel.to) { this.sel.to = i; cx.notify(); }
+    while (i !== s.a.i && (rows[i]?.file !== file || !this.selectable(rows[i]))) i += i > s.a.i ? -1 : 1;
+    const col = i !== h.i ? (i > s.a.i ? Infinity : 0) : h.gutter ? 0 : h.col;
+    if (i !== s.b.i || col !== s.b.col) { s.b = { i, col }; cx.notify(); }
   }
 
-  release(_cx) { this.dragging = false; }
+  // A click that selected nothing (no drag) clears, as in text.
+  release(cx) {
+    if (!this.dragging) return;
+    this.dragging = false;
+    const s = this.sel;
+    if (s?.mode === "char" && s.a.i === s.b.i && s.a.col === s.b.col) { this.sel = null; cx.notify(); }
+  }
+
+  // The selection in order: p before q.
+  ends() {
+    const { a, b } = this.sel;
+    return a.i < b.i || (a.i === b.i && a.col <= b.col) ? [a, b] : [b, a];
+  }
+
+  // The highlighted characters of row i, or null.
+  rangeAt(i) {
+    const s = this.sel;
+    if (s?.mode !== "char") return null;
+    const [p, q] = this.ends();
+    if (i < p.i || i > q.i) return null;
+    return { side: s.side, start: i === p.i ? p.col : 0, end: i === q.i ? q.col : Infinity };
+  }
 
   selected() {
     if (!this.sel) return null;
-    const lo = Math.min(this.sel.from, this.sel.to), hi = Math.max(this.sel.from, this.sel.to);
-    const rows = this.shown().slice(lo, hi + 1).filter((r) => r.kind !== "file" && r.kind !== "meta");
-    return rows.length ? { lo, hi, ...snippet(rows, `${this.what()}, in ${this.root}`) } : null;
+    const [p, q] = this.ends(), all = this.shown();
+    const rows = all.slice(p.i, q.i + 1).filter((r) => this.selectable(r));
+    if (!rows.length) return null;
+    const where = `${this.what()}, in ${this.root}`, sn = snippet(rows, where);
+    if (this.sel.mode === "line") return { lo: p.i, hi: q.i, line: true, ...sn };
+    const parts = [];
+    for (let i = p.i; i <= q.i; i++) {
+      const code = this.codeOf(all[i], this.sel.side);
+      if (code == null) continue;
+      parts.push(code.slice(i === p.i ? p.col : 0, i === q.i ? q.col : undefined));
+    }
+    const plain = parts.join("\n");
+    if (!plain) return null;
+    const short = plain.length > 48 ? `${plain.slice(0, 47).replace(/\n/g, " ⏎ ")}…` : plain.replace(/\n/g, " ⏎ ");
+    return { lo: p.i, hi: q.i, line: false, plain, label: `${sn.label}: “${short}”`,
+      text: `${sn.text}\n\nSelected text:\n\`\`\`\n${plain}\n\`\`\`` };
   }
 
+  // Characters: just them, as text. Lines: the fenced diff snippet.
   copySelection() {
     const s = this.selected();
     if (!s) return;
-    copyText(s.text).then(() => notify({ title: "Copied", body: s.label }))
+    copyText(s.plain ?? s.text).then(() => notify({ title: "Copied", body: s.label }))
       .catch((e) => notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }));
   }
 
@@ -374,7 +449,19 @@ export default class GitDiff extends View {
     return `${this.compare === "HEAD" ? this.branch ?? "HEAD" : this.compare} vs ${this.base ?? "…"}`;
   }
 
-  row(row, t) {
+  // Code with the selected characters highlighted (range: {start, end}).
+  code(text, range, t) {
+    if (!range || !(range.end > range.start)) return div().flex_1().min_w(0).truncate().child(text);
+    const a = Math.min(range.start, text.length), b = Math.min(range.end, text.length);
+    // Selected through the end of the line: a space stands for its line break.
+    const picked = text.slice(a, b) + (range.end === Infinity ? " " : "");
+    return h_flex().flex_1().min_w(0).overflow_hidden()
+      .when(a > 0, (e) => e.child(div().flex_none().whitespace_nowrap().child(text.slice(0, a))))
+      .when(picked.length > 0, (e) => e.child(div().flex_none().whitespace_nowrap().rounded(2).bg(t.accent + "70").child(picked)))
+      .child(div().flex_1().min_w(0).truncate().child(text.slice(b)));
+  }
+
+  row(row, t, range) {
     if (row.kind === "file") {
       const f = row.file, folded = this.folded.has(f.path);
       // No handlers in here: the list's on_item_click folds the file.
@@ -385,33 +472,34 @@ export default class GitDiff extends View {
         .child(div().font_semibold().min_w(0).truncate().child(f.path))
         .child(div().text_color(t.ansi2).child(`+${f.add}`)).child(div().text_color(t.ansi1).child(`−${f.del}`));
     }
-    if (row.kind === "@") return div().w_full().h(ROW_H).flex_none().pl(92).flex().items_center().truncate().text_color(t.dim).bg(t.surface).child(row.text);
+    if (row.kind === "@") return h_flex().w_full().h(ROW_H).flex_none().pl(92).items_center().text_color(t.dim).bg(t.surface).child(this.code(row.text, range, t));
     if (row.kind === "pair") return h_flex().w_full().h(ROW_H).flex_none()
-      .child(this.side(row.left, "-", t)).child(div().w(1).h_full().flex_none().bg(t.border)).child(this.side(row.right, "+", t));
+      .child(this.side(row.left, "-", t, range?.side === "left" ? range : null)).child(div().w(1).h_full().flex_none().bg(t.border))
+      .child(this.side(row.right, "+", t, range?.side === "right" ? range : null));
     if (row.kind === "meta") return div().w_full().h(ROW_H).flex_none().pl(92).flex().items_center().text_color(t.dim).child(row.text);
     return h_flex().w_full().h(ROW_H).flex_none().items_center()
       .when(row.kind === "+", (e) => e.bg(t.ansi2 + "1c")).when(row.kind === "-", (e) => e.bg(t.ansi1 + "1c"))
       .child(div().w(40).flex_none().text_right().text_color(t.dim).child(row.a === undefined ? "" : String(row.a)))
       .child(div().w(40).flex_none().text_right().text_color(t.dim).child(row.b === undefined ? "" : String(row.b)))
       .child(div().w(12).ml(8).flex_none().text_color(row.kind === "+" ? t.ansi2 : row.kind === "-" ? t.ansi1 : t.dim).child(row.kind === " " ? "" : row.kind))
-      .child(div().flex_1().min_w(0).truncate().child(row.text));
+      .child(this.code(row.text, range, t));
   }
 
   // A selected row: tinted, with a bar on its left edge.
   mark(el, i, sel, t) {
-    if (!sel || i < sel.lo || i > sel.hi) return el;
+    if (!sel?.line || i < sel.lo || i > sel.hi) return el;
     return div().w_full().h(ROW_H).flex_none().relative().bg(t.accent + "30").child(el)
       .child(div().absolute().left(0).top(0).bottom(0).w(3).bg(t.accent));
   }
 
-  side(row, sign, t) {
+  side(row, sign, t, range) {
     const changed = row && row.kind !== " ";
     const tint = sign === "-" ? t.ansi1 : t.ansi2;
     return h_flex().flex_1().min_w(0).h_full().items_center()
       .when(!row, (e) => e.bg(t.surface)).when(Boolean(changed), (e) => e.bg(tint + "1c"))
       .child(div().w(40).flex_none().text_right().text_color(t.dim).child(row ? String(sign === "-" ? row.a : row.b) : ""))
       .child(div().w(12).ml(8).flex_none().text_color(tint).child(changed ? sign : ""))
-      .child(div().flex_1().min_w(0).truncate().child(row ? row.text : ""));
+      .child(row ? this.code(row.text, range, t) : div().flex_1());
   }
 
   color(f, t) { return f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : t.blocked; }
@@ -475,8 +563,13 @@ export default class GitDiff extends View {
           .on_mouse_down("left", (e, cx) => this.pressAt(e, cx))
           .on_window_mouse_move((e, cx) => this.dragTo(e, cx))
           .on_window_mouse_up("left", (_e, cx) => this.release(cx))
+          .on_size_change((size) => { this.bodyWidth = size.width; })
+          // One character's width, measured: the code font is monospaced.
+          .child(div().absolute().top(0).left(0).opacity(0).whitespace_nowrap()
+            .on_size_change((size) => { this.charWidth = size.width / (Number(settings().zoom) || 1) / 50; })
+            .child("0".repeat(50)))
           .child(v_virtual_list("diff-rows", rows.length, ROW_H, (i) => String(i),
-            (range) => rows.slice(range.start, range.end).map((row, k) => this.mark(this.row(row, t), range.start + k, sel, t)))
+            (range) => rows.slice(range.start, range.end).map((row, k) => this.mark(this.row(row, t, this.rangeAt(range.start + k)), range.start + k, sel, t)))
             .on_item_click((key, cx) => { const row = this.shown()[Number(key)]; if (row?.kind === "file") this.fold(row.file, cx); })
             .track_scroll(this.scroll).size_full())
           .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
@@ -486,7 +579,7 @@ export default class GitDiff extends View {
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .rounded(9).bg(t.popover).border_1().border_color(t.border).font_family(settings().ui_font_family ?? "Geist").text_size(12)
             .child(div().flex_1().min_w(0).truncate().child(sel?.label ?? ""))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child("drag or ⇧-click to extend · ⌘C copy · a ask · Esc clear"))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("line numbers select lines · ⌘C copy · a ask · Esc clear"))
             .child(this.button("sel-copy", "Copy", false, t, () => this.copySelection()))
             .child(this.button("sel-ask", "Ask agent…", true, t, () => this.askAgent()))))
           .when(this.cut, (x) => x.child(div().absolute().bottom(8).right(16).px(8).py(4).rounded(6).bg(t.raised).text_size(11).text_color(t.dim).child(`Showing the first ${MAX_ROWS.toLocaleString()} lines`))))));
