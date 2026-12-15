@@ -107,7 +107,8 @@ export function readScreen(text) {
   // The prompt box: a ❯ line under a rule; the last one on screen.
   let p = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (/^❯/.test(lines[i])) { p = i; break; }
-  const rule = (l) => /^─{10,}\s*$/.test(l ?? "");
+  // The top rule may carry the session title: "──── <title> ─".
+  const rule = (l) => /^─{10,}(.* ─)?\s*$/.test(l ?? "");
   if (p < 1 || !rule(lines[p - 1])) return { ok: false, why: "no prompt" };
   let end = p + 1;
   while (end < lines.length && !rule(lines[end])) end++;
