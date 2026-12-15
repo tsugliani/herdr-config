@@ -122,6 +122,8 @@ export default class Agents extends View {
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+    try { this.looked = JSON.parse(localStorage.getItem("looked") ?? "{}"); } catch { this.looked = {}; }
+    if (!this.looked || typeof this.looked !== "object" || Array.isArray(this.looked)) this.looked = {};
     try { this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]"); } catch { this.pendingPins = []; }
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
@@ -212,8 +214,10 @@ export default class Agents extends View {
     else localStorage.removeItem("pins");
   }
 
+  // Looking at an agent restarts its idle clock, so it leaves Inactive for INACTIVE_MS.
   since(a) {
-    return this.core[a.address] ?? this.changed[a.address]?.at ?? 0;
+    const at = this.core[a.address] ?? this.changed[a.address]?.at ?? 0;
+    return a.status === "idle" || a.status === "done" ? Math.max(at, this.looked[a.address] ?? 0) : at;
   }
 
   kidsFolded(address) {
@@ -366,6 +370,10 @@ export default class Agents extends View {
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
+    for (const a of list) if (a.focused) this.looked[a.address] = now;
+    // Older than INACTIVE_MS it no longer changes anything.
+    for (const [k, at] of Object.entries(this.looked)) if (now - at > INACTIVE_MS) delete this.looked[k];
+    localStorage.setItem("looked", JSON.stringify(this.looked));
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
