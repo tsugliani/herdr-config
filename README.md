@@ -338,11 +338,33 @@ lists them. `./herdr.sh install --force` replaces them and keeps a copy in
 
 ### On Windows
 
-Needs [Git for Windows](https://gitforwindows.org) and `jq`
-(`winget install jqlang.jq`). Run `./herdr.sh install` from Git Bash. It needs
-no rsync there, and it points Claude Code's statusLine at the script through
-Git's `bash.exe`. The default home is `~/.config/herdr-app` (`C:\Users\<you>\.config\herdr-app`);
-if Herdr keeps it elsewhere, set `HERDR_APP_HOME`.
+Needs:
+
+| What | Why | Install |
+|------|-----|---------|
+| [Git for Windows](https://gitforwindows.org) | `bash` for `herdr.sh`, `sh` for the mods' scripts, `git` for the git mods | `winget install Git.Git` (or `scoop install git`) |
+| `jq` | `keys.json` and Claude Code's statusLine (the session bar's usage) | `winget install jqlang.jq` (or `scoop install jq`) |
+
+From PowerShell, in this folder:
+
+```powershell
+.\herdr.ps1 install --force
+```
+
+`herdr.ps1` takes the same commands as `herdr.sh`. It finds Git's `bash.exe`
+(on PATH or not, Program Files or Scoop), offers to install Git or jq with
+winget when they're missing, and runs `herdr.sh` with that bash. Don't run
+`.\herdr.sh` from PowerShell: Windows opens a `.sh` in the app it's associated
+with (an editor) instead of running it. If Windows refuses to run scripts, use
+`powershell -ExecutionPolicy Bypass -File .\herdr.ps1 install --force`. From
+Git Bash, `./herdr.sh install` works as on macOS.
+
+On Windows the script needs no rsync, and it points Claude Code's statusLine at
+the script through Git's `bash.exe`. The default home is `~/.config/herdr-app`
+(`C:\Users\<you>\.config\herdr-app`); if Herdr keeps it elsewhere, set
+`HERDR_APP_HOME`. If `herdr-app` isn't on PATH, the install can't switch layout
+and theme: pick `herdr-tsugliani-git` and `herdr-tsugliani-theme` in Settings ›
+Look.
 
 The mods' local scripts are sh. On native Windows (WSL off in Settings ›
 Machines), they run with Git's `sh.exe`. The mods find it next to `git` on PATH,
@@ -363,9 +385,8 @@ Not on Windows:
   command and the file list, as it does over 40,000 elsewhere.
 - WebP images show at a default size: .NET can't read them.
 
-Untested so far: none of this has run on Windows yet. Under WSL, the session
-bar shows Claude usage only if Herdr's `home()` there is the distro's home,
-where the statusLine script writes.
+Under WSL (untested), the session bar shows Claude usage only if Herdr's
+`home()` there is the distro's home, where the statusLine script writes.
 
 Open a diff tab from a shell:
 

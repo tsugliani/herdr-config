@@ -16,7 +16,8 @@
 # (keeping Herdr's file as it was the first time; uninstall puts that file back).
 # HERDR_APP_HOME picks another Herdr home (default ~/.config/herdr-app).
 #
-# Windows: run it from Git Bash (Git for Windows), with jq installed (winget install jqlang.jq).
+# Windows: from PowerShell, run .\herdr.ps1 (same commands): it finds Git's bash, offers to
+# install Git for Windows and jq with winget, and runs this. From Git Bash, run this directly.
 # rsync isn't needed there: folders are copied with cp and find instead.
 set -euo pipefail
 
