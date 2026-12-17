@@ -6,8 +6,10 @@
 // Tunnels are plain `ssh -f -N -L` processes, reused while they still listen. Local
 // port: the remote one when it's free (ports under 1024 go to 8000 + port), else the
 // next free one. "Close port tunnels" in the palette (session bar) ends them all.
+// Not on Windows (with or without WSL): no `ssh -f`, BSD `nc -G` or `open` there, so the
+// link passes and opens as usual.
 
-import { exec, hc, notify } from "herdr";
+import { exec, hc, notify, window } from "herdr";
 
 export const TUNNEL_TAG = "ssh -f -N -o ExitOnForwardFailure=yes";
 const URL_RE = /^(https?):\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::(\d+))?(.*)$/i;
@@ -39,7 +41,7 @@ async function openTunnel(target, remote) {
 }
 
 export async function handleLink({ link, source }) {
-  if (link.kind !== "url" || !source.machine) return "pass";
+  if (link.kind !== "url" || !source.machine || window()?.platform === "windows") return "pass";
   const m = URL_RE.exec(link.url);
   if (!m) return "pass";
   const [, scheme, , portText, rest] = m;

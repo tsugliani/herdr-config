@@ -336,6 +336,37 @@ Installing never overwrites a different file of the same name: it stops and
 lists them. `./herdr.sh install --force` replaces them and keeps a copy in
 `~/.config/herdr-app/backups/<time>/`.
 
+### On Windows
+
+Needs [Git for Windows](https://gitforwindows.org) and `jq`
+(`winget install jqlang.jq`). Run `./herdr.sh install` from Git Bash. It needs
+no rsync there, and it points Claude Code's statusLine at the script through
+Git's `bash.exe`. The default home is `~/.config/herdr-app` (`C:\Users\<you>\.config\herdr-app`);
+if Herdr keeps it elsewhere, set `HERDR_APP_HOME`.
+
+The mods' local scripts are sh. On native Windows (WSL off in Settings ›
+Machines), they run with Git's `sh.exe`. The mods find it next to `git` on PATH,
+or in `C:\Program Files\Git`, so Git's `usr\bin` doesn't need to be on PATH.
+With WSL on, they run in the distro. Copying uses Herdr's clipboard, or
+PowerShell's `Set-Clipboard` for a whole diff. Image sizes come from .NET
+instead of `sips`.
+
+Not on Windows:
+
+- Restarting idle Claude Code sessions onto an update (Agents). It reads and
+  stops processes with `ps`, `pgrep` and `kill`. It stays on under WSL, where
+  those exist.
+- The SSH tunnels for remote `localhost` links (Remote links). Links open as
+  usual, and *Close port tunnels* says there are none.
+- Natively, Ask sends a whole diff only up to 24,000 characters, not 40,000:
+  that's the limit of a Windows command line. Past it, the agent gets the
+  command and the file list, as it does over 40,000 elsewhere.
+- WebP images show at a default size: .NET can't read them.
+
+Untested so far: none of this has run on Windows yet. Under WSL, the session
+bar shows Claude usage only if Herdr's `home()` there is the distro's home,
+where the statusLine script writes.
+
 Open a diff tab from a shell:
 
 ```sh

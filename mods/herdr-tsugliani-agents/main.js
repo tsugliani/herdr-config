@@ -11,7 +11,8 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { Restarter, RESTART_TICK_MS } from "./restart.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, layoutOptions, setBadge, notify, terminalRows } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, checking, layoutOptions, setBadge, notify, terminalRows } from "herdr";
+import { exec, nativeWindows } from "./platform.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -135,9 +136,10 @@ export default class Agents extends View {
     // while Herdr is in the background, which is when the badge matters.
     if (!checking()) { this.badgeTick(); cx.timer.every(2000, () => this.badgeTick()); }
     // Idle Claude Code sessions restart onto an installed update and resume (restart.js).
+    // Not on Windows without WSL: it reads and stops processes with ps, pgrep and kill.
     if (!checking()) {
       this.restarter = new Restarter({ exec, cursor: (cx, address) => this.cursorAt(cx, address) });
-      cx.timer.every(RESTART_TICK_MS, (cx) => this.restarter.tick(cx, agents(), terminals(), window()?.active !== false).catch((e) => console.log(`restart: ${e}`)));
+      if (!nativeWindows()) cx.timer.every(RESTART_TICK_MS, (cx) => this.restarter.tick(cx, agents(), terminals(), window()?.active !== false).catch((e) => console.log(`restart: ${e}`)));
     }
     // Waits while the window is hidden (minimized, covered, another Space); render catches up.
     cx.timer.every(CORE_MS, (cx) => { if (window()?.visible === false) this.missed = true; else this.readCore(cx); });
@@ -267,7 +269,7 @@ export default class Agents extends View {
   async claudeName(address) {
     const g = await this.restarter.get(address);
     const pid = g?.foreground?.pid;
-    if (!pid || !/(^|\/)claude$/.test(g.foreground.argv?.[0] ?? "")) return null;
+    if (!pid || !/(^|[\\/])claude(\.exe)?$/i.test(g.foreground.argv?.[0] ?? "")) return null;
     const slash = address.indexOf("/");
     const on = slash > 0 ? address.slice(0, slash) : null;
     const r = await exec("sh", ["-c", 'cat "$HOME/.claude/sessions/$1.json"', "sh", String(pid)], { on, timeout: 3000 });
@@ -276,10 +278,11 @@ export default class Agents extends View {
   }
 
   agentMenu(t, m) {
-    const copy = (text, what) => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", text])
-      .then(() => notify({ title: `Copied ${what}`, body: text }))
-      .catch((e) => notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }))
-      .finally(() => closeOverlay(props().overlay));
+    const copy = (cx, text, what) => {
+      try { cx.write_to_clipboard(text); notify({ title: `Copied ${what}`, body: text }); }
+      catch (e) { notify({ title: "Couldn't copy", body: String(e?.message ?? e), level: "error" }); }
+      finally { closeOverlay(props().overlay); }
+    };
     const who = [m.program, m.where].filter(Boolean).join(", ");
     const note = m.session
       ? `Work with the Claude Code session ${m.session}${m.where ? ` (${m.where})` : ""}. ` +
@@ -298,9 +301,9 @@ export default class Agents extends View {
       .bg(t.popover)
       .text_size(12.8)
       .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(m.session ? `${m.session} · ${m.address}` : `Agent ${m.address}`))
-      .when(Boolean(m.session), (el) => el.child(item("am-name", "terminal", `Copy session name (${m.session})`, () => copy(m.session, "session name"))))
-      .child(item("am-id", "files", `Copy agent ID (${m.address})`, () => copy(m.address, "agent ID")))
-      .child(item("am-note", "file-text", "Copy hand-off note", () => copy(note, "hand-off note")));
+      .when(Boolean(m.session), (el) => el.child(item("am-name", "terminal", `Copy session name (${m.session})`, (_e, cx) => copy(cx, m.session, "session name"))))
+      .child(item("am-id", "files", `Copy agent ID (${m.address})`, (_e, cx) => copy(cx, m.address, "agent ID")))
+      .child(item("am-note", "file-text", "Copy hand-off note", (_e, cx) => copy(cx, note, "hand-off note")));
   }
 
   peek(addr) {

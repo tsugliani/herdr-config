@@ -16,7 +16,8 @@ export const QUIET = new Set([
   "tmux", "zellij", "screen", "ssh", "mosh", "et",
 ]);
 
-const base = (s) => String(s ?? "").split("/").pop().toLowerCase();
+// The program's name: no folder (/ or Windows' \\) and no .exe.
+const base = (s) => String(s ?? "").split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "");
 
 export function isRunning(term) {
   const fg = term?.foreground;
@@ -37,7 +38,7 @@ export function commandLabel(term) {
   const argv = [...(term?.foreground?.argv ?? [])];
   if (argv.length > 1 && RUNNERS.has(base(argv[0])) && !argv[1].startsWith("-")) argv.shift();
   if (argv.length === 0) return term?.foreground?.name ?? "";
-  argv[0] = argv[0].includes("/") && !argv[0].startsWith("./") ? base(argv[0]) : argv[0];
+  argv[0] = /[\\/]/.test(argv[0]) && !/^\.[\\/]/.test(argv[0]) ? base(argv[0]) : argv[0];
   return argv.join(" ");
 }
 

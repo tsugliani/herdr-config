@@ -11,7 +11,8 @@
 // shared(PREVIEW)[token]; { view, root, path, on? } a file tab opened on that file.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared, appHome, writeTextFile, openOverlay, closeOverlay, hc, terminals, notify } from "herdr";
+import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, window, props, run, shared, setShared, appHome, writeTextFile, openOverlay, closeOverlay, hc, terminals, notify } from "herdr";
+import { exec, shPath, localSh, isWindows, POWERSHELL, psQuote } from "./platform.js";
 import { icon } from "./icons.js";
 
 const MOD = "herdr-tsugliani-files";
@@ -27,12 +28,12 @@ const ACTION = "herdr-tsugliani-files.action";
 const PICK_EDITOR = 'e="${VISUAL:-${EDITOR:-}}"; if [ -z "$e" ]; then for c in vim nvim vi; do command -v "$c" >/dev/null 2>&1 && { e=$c; break; }; done; fi';
 const viaShell = (script) => `exec "\${SHELL:-/bin/sh}" -ilc '${script}' sh "$1"`;
 async function openInEditor({ root, on, path }) {
-  const file = under(root, path);
+  const file = on ? under(root, path) : shPath(under(root, path));
   // Which editor, for the auto-close below (the last line: a login shell may print first).
   const which = await exec("sh", ["-c", viaShell(`${PICK_EDITOR}; printf "\\n%s\\n" "$e"`), "sh", file], { on, timeout: 15000 }).catch(() => null);
-  const editor = (which?.stdout.trim().split("\n").pop() ?? "").split(/\s+/)[0].split("/").pop();
+  const editor = (which?.stdout.trim().split("\n").pop() ?? "").split(/\s+/)[0].split(/[\\/]/).pop().replace(/\.exe$/i, "");
   const r = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", root, ...(on ? ["--on", on] : []), "--",
-    "sh", "-c", viaShell(`${PICK_EDITOR}; exec $e "$1"`), "sh", file]);
+    on ? "sh" : await localSh(), "-c", viaShell(`${PICK_EDITOR}; exec $e "$1"`), "sh", file]);
   const term = JSON.parse(r.stdout || "{}").address;
   if (!term) throw new Error(r.stderr || r.stdout || "hc run failed");
   return { term, editor };
@@ -177,6 +178,15 @@ const key = () => { const p = place(); return JSON.stringify([p.raw, p.chosen]);
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
+
+// "pixelWidth: n" / "pixelHeight: n" lines, or null: sips on macOS, .NET's System.Drawing on
+// Windows (no WebP there: it shows at the default size). The file is under appHome(), a
+// Windows path even in WSL, so PowerShell reads it as it is.
+function imageSize(file) {
+  if (!isWindows()) return exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", file]).catch(() => null);
+  const script = `Add-Type -AssemblyName System.Drawing; $i = [System.Drawing.Image]::FromFile(${psQuote(file)}); "pixelWidth: $($i.Width)"; "pixelHeight: $($i.Height)"; $i.Dispose()`;
+  return exec(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script]).catch(() => null);
+}
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -468,10 +478,10 @@ export default class Files extends View {
   async cacheImage(text, gen) {
     const { root, on, path } = this.target, src = under(root, path), ext = extOf(path);
     const dir = `${appHome()}/${CACHE}`, name = `${Date.now().toString(36)}-${gen}.${ext}`, dst = `${dir}/${name}`;
-    await exec("sh", ["-c", 'mkdir -p "$1" && cd "$1" && ls -t | tail -n +$2 | while read -r f; do rm -f -- "$f"; done', "sh", dir, String(KEEP)]);
+    await exec("sh", ["-c", 'mkdir -p "$1" && cd "$1" && ls -t | tail -n +$2 | while read -r f; do rm -f -- "$f"; done', "sh", shPath(dir), String(KEEP)]);
     if (text != null) { await writeTextFile(dst, text, null); return `${CACHE}/${name}`; }
     if (!on) {
-      const r = await exec("cp", ["--", src, dst]);
+      const r = await exec("sh", ["-c", 'cp -- "$1" "$2"', "sh", shPath(src), shPath(dst)]);
       if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot copy the image");
     } else {
       const size = await exec("wc", ["-c", src], { on });
@@ -479,7 +489,10 @@ export default class Files extends View {
       if (!(bytes <= RASTER_MAX)) throw new Error(`Images over ${RASTER_MAX / 1024} kB on another machine aren't shown`);
       const b64 = await exec("base64", [src], { on });
       if (b64.code !== 0) throw new Error(b64.stderr.trim() || "Cannot read the image");
-      const w = await exec("sh", ["-c", 'printf %s "$1" | base64 -d > "$2"', "sh", b64.stdout.replace(/\s+/g, ""), dst]);
+      // Through a file, not a command line: Windows caps one at 32,767 characters.
+      const tmp = `${dst}.b64`;
+      await writeTextFile(tmp, b64.stdout.replace(/\s+/g, ""), null);
+      const w = await exec("sh", ["-c", 'base64 -d < "$1" > "$2"; s=$?; rm -f "$1"; exit $s', "sh", shPath(tmp), shPath(dst)]);
       if (w.code !== 0) throw new Error(w.stderr.trim() || "Cannot copy the image");
     }
     return `${CACHE}/${name}`;
@@ -494,7 +507,7 @@ export default class Files extends View {
         try {
           const file = await this.cacheImage(null, gen);
           if (gen !== this.gen) return;
-          const dims = await exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", `${appHome()}/${file}`]).catch(() => null);
+          const dims = await imageSize(`${appHome()}/${file}`);
           const w = Number(/pixelWidth:\s*(\d+)/.exec(dims?.stdout ?? "")?.[1]) || 512, h = Number(/pixelHeight:\s*(\d+)/.exec(dims?.stdout ?? "")?.[1]) || 512;
           if (gen === this.gen) this.picture = { file, w, h, raster: true };
         } catch (e) { if (gen === this.gen) this.fileError = String(e?.message ?? e); }
@@ -594,11 +607,11 @@ export default class Files extends View {
   renderMenu(t, m) {
     const close = () => closeOverlay(props().overlay);
     const item = (id, label, act) => h_flex().id(id).h(30).px(10).items_center().rounded(6).text_size(12.5)
-      .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => { Promise.resolve(act()).finally(close); }).child(label);
+      .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { Promise.resolve(act(cx)).finally(close); }).child(label);
     return v_flex().id("file-menu").size_full().p(5).gap(2).bg(t.popover)
       .child(item("fm-editor", "Open in $EDITOR", () => setShared(ACTION, { ...m, kind: "editor", n: Date.now() })))
       .child(item("fm-tab", "Open in tab", () => setShared(ACTION, { ...m, n: Date.now() })))
-      .child(item("fm-copy", "Copy path", () => exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", under(m.root, m.path)])));
+      .child(item("fm-copy", "Copy path", (cx) => cx.write_to_clipboard(under(m.root, m.path))));
   }
 
   headerButton(t, id, iconName, tip, act) {

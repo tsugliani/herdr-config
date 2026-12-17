@@ -15,7 +15,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout, checking, layoutOptions } from "herdr";
+import { spaces, machines, panes, run, openOverlay, closeOverlay, props, hc, theme, shared, setShared, watchFolder, window, layout, checking, layoutOptions } from "herdr";
+import { exec } from "./platform.js";
 import { KEY as LEGACY, place as placeIn, newFolder, rename as renameFolder, remove as removeFolder, tag, inSection,
   fromDoc, toDoc, docParams, rpcInput, parseReplies, isConflict } from "./folders.js";
 

@@ -15,19 +15,62 @@
 # in one place: install replaces Herdr's own keys.json with it, like any other file here
 # (keeping Herdr's file as it was the first time; uninstall puts that file back).
 # HERDR_APP_HOME picks another Herdr home (default ~/.config/herdr-app).
+#
+# Windows: run it from Git Bash (Git for Windows), with jq installed (winget install jqlang.jq).
+# rsync isn't needed there: folders are copied with cp and find instead.
 set -euo pipefail
 
+WINDOWS=
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+if [ -n "$WINDOWS" ]; then
+  # Paths as C:/Users/..., which both Git Bash and Windows programs (herdr-app, Claude Code)
+  # read; Git Bash's own rewriting of /c/... arguments is turned off so it can't get in between.
+  export MSYS_NO_PATHCONV=1
+  REPO="$(cygpath -m "$REPO")"
+  HOME_DIR="$(cygpath -m "$HOME_DIR")"
+fi
 LAYOUT="herdr-tsugliani-git"
 THEME="herdr-tsugliani-theme"
 # Claude Code feeds the session bar through its status line: install points statusLine in
 # its settings at the installed script, and keeps what was there for uninstall.
 CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+[ -n "$WINDOWS" ] && CLAUDE_SETTINGS="$(cygpath -m "$CLAUDE_SETTINGS")"
 STATUSLINE="$HOME_DIR/mods/herdr-tsugliani-session-bar/claude-statusline.sh"
+# What statusLine runs. On Windows, through Git's bash by its full path: Claude Code may start
+# it from cmd.exe, where a .sh means nothing and bash isn't on PATH.
+STATUSLINE_CMD="$STATUSLINE"
+# Git's bin/bash.exe, not usr/bin/bash.exe: started from outside Git Bash, only the
+# former puts Git's tools (cat, mkdir, mv) on PATH.
+[ -n "$WINDOWS" ] && STATUSLINE_CMD="\"$(cygpath -m /)/bin/bash.exe\" \"$STATUSLINE\""
+JQ_GET="brew install jq"
+if [ -n "$WINDOWS" ]; then
+  JQ_GET="winget install jqlang.jq"
+  # jq.exe writes CRLF unless -b; the \r would end up in names and comparisons. Checks for
+  # jq use `type -P`, which this function doesn't satisfy.
+  jq() { command jq -b "$@"; }
+fi
 STATUSLINE_PREV="$HOME_DIR/backups/claude-statusline.prev.json"
 # Herdr writes these into every mod folder; they are not ours to keep.
 EXCLUDES=(--exclude '*.d.ts' --exclude 'jsconfig.json' --exclude '.*')
+
+# rsync -a --delete "${EXCLUDES[@]}" src/ dst/, or the same with find and cp where there's
+# no rsync (Git Bash on Windows). Excluded names are neither copied nor deleted.
+sync_dir() {
+  local src="${1%/}" dst="${2%/}" p
+  if command -v rsync >/dev/null; then rsync -a --delete "${EXCLUDES[@]}" "$src/" "$dst/"; return; fi
+  local skip=( \( -name '*.d.ts' -o -name 'jsconfig.json' -o -name '.*' \) -prune -o )
+  mkdir -p "$dst"
+  (cd "$dst" && find . -mindepth 1 "${skip[@]}" -print) | while IFS= read -r p; do
+    [ -e "$src/$p" ] || [ -L "$src/$p" ] || rm -rf "${dst:?}/$p"
+  done
+  (cd "$src" && find . -mindepth 1 "${skip[@]}" -type d -print) | while IFS= read -r p; do mkdir -p "$dst/$p"; done
+  (cd "$src" && find . -mindepth 1 "${skip[@]}" ! -type d -print) | while IFS= read -r p; do
+    [ -d "$dst/$p" ] && rm -rf "${dst:?}/$p"
+    cp -pP "$src/$p" "$dst/$p"
+  done
+}
 
 mods() { for d in "$REPO"/mods/*/; do basename "$d"; done; }
 # Single files, as paths under the home: layouts and themes.
@@ -52,13 +95,13 @@ conflicts() {
 KEYS="$REPO/keys.json"
 KEYS_HOME="$HOME_DIR/keys.json"
 KEYS_PREV="$HOME_DIR/backups/keys.prev.json"
-keys_ready() { [ -f "$KEYS" ] && [ -f "$KEYS_HOME" ] && command -v jq >/dev/null; }
+keys_ready() { [ -f "$KEYS" ] && [ -f "$KEYS_HOME" ] && type -P jq >/dev/null; }
 # The same keymap, whatever the spacing or order.
 keys_same() { [ "$(jq -S . "$KEYS")" = "$(jq -S . "$KEYS_HOME")" ]; }
 
 install_keys() {
   [ -f "$KEYS" ] || return 0
-  command -v jq >/dev/null || { echo "jq is missing (brew install jq): keys.json not installed"; return; }
+  type -P jq >/dev/null || { echo "jq is missing ($JQ_GET): keys.json not installed"; return; }
   jq -e . "$KEYS" >/dev/null 2>&1 || { echo "keys.json isn't valid JSON: not installed"; return; }
   if [ -f "$KEYS_HOME" ]; then
     [ -f "$KEYS_PREV" ] || { mkdir -p "$HOME_DIR/backups"; cp "$KEYS_HOME" "$KEYS_PREV"; }
@@ -84,13 +127,13 @@ uninstall_keys() {
 statusline_now() { [ -f "$CLAUDE_SETTINGS" ] && jq -r '.statusLine.command // ""' "$CLAUDE_SETTINGS" 2>/dev/null || true; }
 
 install_statusline() {
-  if ! command -v jq >/dev/null; then echo "jq is missing (brew install jq): Claude usage won't show in the session bar"; return; fi
+  if ! type -P jq >/dev/null; then echo "jq is missing ($JQ_GET): Claude usage won't show in the session bar"; return; fi
   [ -f "$CLAUDE_SETTINGS" ] || { mkdir -p "$(dirname "$CLAUDE_SETTINGS")"; echo '{}' > "$CLAUDE_SETTINGS"; }
-  if [ "$(statusline_now)" = "$STATUSLINE" ]; then echo "Claude Code's statusLine already runs claude-statusline.sh"; return; fi
+  if [ "$(statusline_now)" = "$STATUSLINE_CMD" ]; then echo "Claude Code's statusLine already runs claude-statusline.sh"; return; fi
   mkdir -p "$HOME_DIR/backups"
   cp "$CLAUDE_SETTINGS" "$HOME_DIR/backups/claude-settings-$(date +%Y%m%d-%H%M%S).json"
   jq '.statusLine // null' "$CLAUDE_SETTINGS" > "$STATUSLINE_PREV"
-  local next; next="$(jq --arg cmd "$STATUSLINE" '.statusLine = {type: "command", command: $cmd}' "$CLAUDE_SETTINGS")"
+  local next; next="$(jq --arg cmd "$STATUSLINE_CMD" '.statusLine = {type: "command", command: $cmd}' "$CLAUDE_SETTINGS")"
   printf '%s\n' "$next" > "$CLAUDE_SETTINGS"
   echo "Claude Code's statusLine now runs claude-statusline.sh: usage shows after each session's next reply"
 }
@@ -125,11 +168,11 @@ REMOTE_STATUS="$REMOTE_COMMON"'
 [ "$(now)" = "$me" ] && echo ours || echo other'
 
 remote_machines() {
-  [ -x "$HC" ] && command -v jq >/dev/null || return 0
+  [ -x "$HC" ] && type -P jq >/dev/null || return 0
   "$HC" machine ls --json 2>/dev/null | jq -r '.machines[] | select(.state == "connected" and (.temporary | not)) | .name' || true
 }
 remote_offline() {
-  [ -x "$HC" ] && command -v jq >/dev/null || return 0
+  [ -x "$HC" ] && type -P jq >/dev/null || return 0
   "$HC" machine ls --json 2>/dev/null | jq -r '.machines[] | select(.state != "connected" and (.temporary | not)) | .name' || true
 }
 
@@ -161,8 +204,8 @@ uninstall_remote_statusline() {
 }
 
 uninstall_statusline() {
-  command -v jq >/dev/null || return 0
-  [ "$(statusline_now)" = "$STATUSLINE" ] || return 0
+  type -P jq >/dev/null || return 0
+  [ "$(statusline_now)" = "$STATUSLINE_CMD" ] || return 0
   local next
   if [ -s "$STATUSLINE_PREV" ] && [ "$(cat "$STATUSLINE_PREV")" != "null" ]; then
     next="$(jq --slurpfile prev "$STATUSLINE_PREV" '.statusLine = $prev[0]' "$CLAUDE_SETTINGS")"
@@ -193,7 +236,7 @@ install() {
   fi
   mkdir -p "$HOME_DIR/mods" "$HOME_DIR/layouts" "$HOME_DIR/themes"
   for m in $(mods); do
-    rsync -a --delete "${EXCLUDES[@]}" "$REPO/mods/$m/" "$HOME_DIR/mods/$m/"
+    sync_dir "$REPO/mods/$m" "$HOME_DIR/mods/$m"
     echo "installed mods/$m"
   done
   for f in $(files); do cp "$REPO/$f" "$HOME_DIR/$f"; echo "installed $f"; done
@@ -212,7 +255,7 @@ install() {
 pull() {
   for m in $(mods); do
     [ -d "$HOME_DIR/mods/$m" ] || { echo "skip mods/$m (not installed)"; continue; }
-    rsync -a --delete "${EXCLUDES[@]}" "$HOME_DIR/mods/$m/" "$REPO/mods/$m/"
+    sync_dir "$HOME_DIR/mods/$m" "$REPO/mods/$m"
   done
   for f in $(files); do [ -f "$HOME_DIR/$f" ] && cp "$HOME_DIR/$f" "$REPO/$f"; done
   pull_keys
@@ -226,7 +269,7 @@ status() {
   [ -f "$KEYS" ] && [ ! -f "$KEYS_HOME" ] && echo "not installed: keys.json"
   if [ -n "$clash" ]; then echo "differs:"; echo "$clash" | sed 's/^/  /'; else echo "installed copies match this repo"; fi
   local sl; sl="$(statusline_now)"
-  if [ "$sl" = "$STATUSLINE" ]; then echo "Claude Code's statusLine runs claude-statusline.sh"
+  if [ "$sl" = "$STATUSLINE_CMD" ]; then echo "Claude Code's statusLine runs claude-statusline.sh"
   elif [ -n "$sl" ]; then echo "Claude Code's statusLine is something else (no usage in the session bar): ${sl:0:60}…"
   else echo "Claude Code has no statusLine (no usage in the session bar)"; fi
   local m r
