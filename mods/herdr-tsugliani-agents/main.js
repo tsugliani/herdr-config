@@ -68,17 +68,28 @@ const INACTIVE_MS = 2 * 3600000;
 const CORE_MS = 30000;
 
 // Each terminal's last status change on its core (ms), by address, in one `hc connect`.
-async function coreSince() {
-  if (checking()) return null; // herdr-app check: no hc connect
+// On Windows without WSL a local `hc connect` doesn't reach the other machines' cores, so
+// each machine an agent is on gets its own `hc connect` run there; its bare addresses
+// ("t3") are qualified as agents() names them ("zboxdev/t3").
+const CONNECT = 'H=$(command -v hc || echo "$HOME/.local/bin/hc"); printf "%s" "$1" | "$H" connect';
+async function listOn(on) {
   const req = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "terminal.list", params: {} }) + "\n";
-  const r = await exec("sh", ["-c", 'H=$(command -v hc || echo "$HOME/.local/bin/hc"); printf "%s" "$1" | "$H" connect', "sh", req], { timeout: 15000 });
+  const r = await exec("sh", ["-c", CONNECT, "sh", req], on ? { on, timeout: 15000 } : { timeout: 15000 });
   for (const line of String(r.stdout ?? "").split("\n")) {
     let reply = null;
     try { reply = JSON.parse(line); } catch { continue; }
     if (reply?.id !== 1 || !Array.isArray(reply.result?.terminals)) continue;
-    return Object.fromEntries(reply.result.terminals.filter((t) => t.address && Number.isFinite(t.status_ms)).map((t) => [t.address, t.status_ms]));
+    return Object.fromEntries(reply.result.terminals.filter((t) => t.address && Number.isFinite(t.status_ms))
+      .map((t) => [on && !t.address.includes("/") ? `${on}/${t.address}` : t.address, t.status_ms]));
   }
   return null;
+}
+async function coreSince() {
+  if (checking()) return null; // herdr-app check: no hc connect
+  if (!nativeWindows()) return listOn(null);
+  const ms = new Set(agents().map((a) => a.address.indexOf("/") > 0 ? a.address.slice(0, a.address.indexOf("/")) : ""));
+  const got = await Promise.all([...ms].map((m) => listOn(m || null).catch(() => null)));
+  return got.some(Boolean) ? Object.assign({}, ...got.filter(Boolean)) : null;
 }
 const INACTIVE_FADE = 0.5;
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
