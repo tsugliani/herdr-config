@@ -86,14 +86,20 @@ export function speedView(speed) {
   };
 }
 
-// Every working Claude agent's writing speed added up: entries are { name, speed } with
-// speed as claude-statusline.sh writes it; each counts its last reply's tok/s. Null when
-// none has one yet.
+// Every working Claude agent's writing speed added up: entries are { name, address, pane,
+// speed } with speed as claude-statusline.sh writes it; each counts its last reply's tok/s.
+// Every entry is a row (the card lists them, a click focuses one), measured ones first,
+// fastest first; one not measured yet has tps null. Null when there are no entries; `bar`
+// is null while none is measured.
 export function totalSpeed(entries) {
-  const rows = (entries ?? []).filter((e) => e?.speed?.last?.tps > 0).map((e) => ({ name: e.name, tps: e.speed.last.tps }));
+  const rows = (entries ?? []).filter(Boolean)
+    .map((e) => ({ name: e.name, address: e.address ?? null, pane: e.pane ?? null, tps: e.speed?.last?.tps > 0 ? e.speed.last.tps : null }));
   if (!rows.length) return null;
-  const tps = rows.reduce((n, r) => n + r.tps, 0);
-  return { tps, count: rows.length, rows: rows.sort((a, b) => b.tps - a.tps), bar: rows.length > 1 ? `Σ ${tps} tok/s` : `${tps} tok/s` };
+  const measured = rows.filter((r) => r.tps != null);
+  const tps = measured.reduce((n, r) => n + r.tps, 0);
+  rows.sort((a, b) => (b.tps ?? -1) - (a.tps ?? -1));
+  const bar = !measured.length ? null : measured.length > 1 ? `Σ ${tps} tok/s` : `${tps} tok/s`;
+  return { tps, count: rows.length, measured: measured.length, rows, bar };
 }
 
 // The speed chip's total over the last half hour, for the card's sparkline. history is

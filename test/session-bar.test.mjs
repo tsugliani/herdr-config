@@ -83,11 +83,14 @@ test("speed reads per reply, with the session average in the card", () => {
   assert.equal(speedView({ last: { tps: 90, tokens: 450, ms: 5000 } }).detail, "last reply: 450 tokens in 5s");
 });
 
-test("totalSpeed adds up the working agents' last speeds", () => {
+test("totalSpeed adds up the working agents' last speeds and lists them all", () => {
   assert.equal(totalSpeed([]), null);
-  assert.equal(totalSpeed([{ name: "a", speed: { last: null } }, { name: "b" }]), null);
-  const one = totalSpeed([{ name: "a", speed: { last: { tps: 80 } } }, { name: "b", speed: null }]);
-  assert.deepEqual([one.tps, one.count, one.bar], [80, 1, "80 tok/s"]);
+  const none = totalSpeed([{ name: "a", speed: { last: null } }, { name: "b" }]);
+  assert.deepEqual([none.count, none.measured, none.bar, none.rows.map((r) => r.tps)], [2, 0, null, [null, null]]);
+  const one = totalSpeed([{ name: "b", address: "t2", speed: null }, { name: "a", address: "t1", pane: "p1", speed: { last: { tps: 80 } } }]);
+  assert.deepEqual([one.tps, one.count, one.measured, one.bar], [80, 2, 1, "80 tok/s"]);
+  assert.deepEqual(one.rows[0], { name: "a", address: "t1", pane: "p1", tps: 80 });
+  assert.deepEqual(one.rows[1], { name: "b", address: "t2", pane: null, tps: null });
   const two = totalSpeed([{ name: "a", speed: { last: { tps: 80 } } }, { name: "b", speed: { last: { tps: 120 } } }]);
   assert.deepEqual([two.tps, two.count, two.bar, two.rows[0].name], [200, 2, "Σ 200 tok/s", "b"]);
 });

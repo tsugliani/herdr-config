@@ -15,7 +15,8 @@
 // speed chip adds up every Claude agent working right now (here and on the machines, each
 // at its last reply's speed, Σ when more than one); with none working it shows the focused
 // session's last speed, dimmed. The card draws that total over the last 30 min as a
-// sparkline (30 s bars, kept across reloads).
+// sparkline (30 s bars, kept across reloads) and lists the working agents: click one to
+// go to its pane.
 // Chips act: changed opens the Changes panel, ↑ ↓ open a push / pull menu. Colors come
 // from theme().
 // From github.com/cybertron288/herdr-mods (session-bar, 34e7c33, MIT: see LICENSE), renamed,
@@ -254,7 +255,7 @@ export default class SessionBar extends View {
       const { machine, id } = splitTerminal(a.address);
       if (!id) continue;
       if (!byMachine.has(machine)) byMachine.set(machine, []);
-      byMachine.get(machine).push({ id, name: a.tab_name || a.space_name || a.address, address: a.address });
+      byMachine.get(machine).push({ id, name: a.tab_name || a.space_name || a.address, address: a.address, pane: a.pane ?? null });
     }
     this.readingTotal = true;
     cx.spawn(async (cx) => {
@@ -263,7 +264,7 @@ export default class SessionBar extends View {
         const entries = [];
         await Promise.all([...byMachine].map(async ([machine, list]) => {
           if (!machine) {
-            for (const a of list) entries.push({ name: a.name, address: a.address, speed: (await read(`${infoDir()}/${a.id}.json`))?.speed });
+            for (const a of list) entries.push({ name: a.name, address: a.address, pane: a.pane, speed: (await read(`${infoDir()}/${a.id}.json`))?.speed });
             return;
           }
           // One line per file: its id, a tab, its JSON (written on one line), or nothing.
@@ -274,7 +275,7 @@ export default class SessionBar extends View {
             if (tab < 0) continue;
             try { got.set(line.slice(0, tab).split("/").pop(), JSON.parse(line.slice(tab + 1))); } catch {}
           }
-          for (const a of list) entries.push({ name: `${a.name} · ${machine}`, address: a.address, speed: got.get(a.id)?.speed });
+          for (const a of list) entries.push({ name: `${a.name} · ${machine}`, address: a.address, pane: a.pane, speed: got.get(a.id)?.speed });
         }));
         this.total = totalSpeed(entries);
         this.sample(this.total?.tps ?? 0);
@@ -411,12 +412,15 @@ export default class SessionBar extends View {
         .child(div().h(1).flex_none().bg(t.border)))
       .when(Boolean(this.total), (el) => el
         .child(h_flex().id("sb-card-total").gap(8).items_center()
-          .tooltip("The bar's speed: every Claude agent working right now, each at its last reply's speed, added up.")
+          .tooltip("The bar's speed: every Claude agent working right now, each at its last reply's speed, added up. Click an agent to go to it.")
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Working now · ${this.total.count} agent${this.total.count === 1 ? "" : "s"}`))
-          .child(div().flex_none().whitespace_nowrap().child(`${this.total.tps} tok/s`)))
-        .children(this.total.rows.map((r) => h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
+          .when(this.total.measured > 0, (e) => e.child(div().flex_none().whitespace_nowrap().child(`${this.total.tps} tok/s`))))
+        .child(v_flex().gap(1).mx(-6).children(this.total.rows.map((r, k) => h_flex().id(`sb-card-agent-${k}`).gap(8).items_center()
+          .px(6).py(2).rounded(frameRadius()).cursor_pointer().hover((s) => s.bg(t.hover))
+          .text_size(11).text_color(t.dim)
+          .on_click(() => run("pane.focus", r.pane ? { pane: r.pane } : { terminal: r.address }))
           .child(div().flex_1().min_w(0).truncate().child(r.name))
-          .child(div().flex_none().whitespace_nowrap().child(`${r.tps} tok/s`))))
+          .child(div().flex_none().whitespace_nowrap().child(r.tps != null ? `${r.tps} tok/s` : "measuring…")))))
         .child(div().h(1).flex_none().bg(t.border)))
       .when(Boolean(spark), (el) => el.child(this.spark(t, spark)).child(div().h(1).flex_none().bg(t.border)))
       .when(limits.length > 0, (el) => el.child(v_flex().gap(6).opacity(stale ? 0.55 : 1).children(limits.map((v) => this.cardRow(t, v)))))
@@ -481,7 +485,7 @@ export default class SessionBar extends View {
       session ? chip("sb-model", { icon: "sparkles", iconColor: t.ansi3, color: t.foreground },
         div().child(modelName(session.model)),
         mid ? div().text_color(t.dim).child([session.effort, wide ? windowLabel(session.window) : null].filter(Boolean).join(" · ")) : null) : null,
-      this.total && mid ? chip("sb-speed", { color: t.muted }, div().whitespace_nowrap().child(this.total.bar))
+      this.total?.bar && mid ? chip("sb-speed", { color: t.muted }, div().whitespace_nowrap().child(this.total.bar))
         : session?.speedView && mid ? chip("sb-speed", { color: t.dim }, div().whitespace_nowrap().child(session.speedView.bar)) : null,
       ...(session?.views ?? []).map(meterChip),
     ].filter(Boolean);
