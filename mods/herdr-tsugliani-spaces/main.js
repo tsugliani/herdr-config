@@ -16,7 +16,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, closeOverlay, props, hc, theme, shared, setShared, watchFolder, window, layout, checking, layoutOptions } from "herdr";
-import { exec } from "./platform.js";
+import { exec, nativeWindows } from "./platform.js";
 import { KEY as LEGACY, place as placeIn, newFolder, rename as renameFolder, remove as removeFolder, tag, inSection,
   fromDoc, toDoc, docParams, rpcInput, parseReplies, isConflict } from "./folders.js";
 
@@ -36,11 +36,30 @@ function setCache(m, version, value) {
   setShared(CACHE, { ...cache(), [mkey(m)]: { version, value } });
 }
 
-// Requests to the cores, all in one `hc connect`: replies by id.
+// Requests to the cores, all in one `hc connect`: replies by id. On Windows without WSL a
+// local `hc connect` doesn't reach the other machines' cores, so each machine's requests go
+// to an `hc connect` run on that machine, for its own core (no `on`); this computer's still
+// go through the local one.
+const CONNECT = 'H=$(command -v hc || echo "$HOME/.local/bin/hc"); printf "%s" "$1" | "$H" connect';
+async function connect(requests, on) {
+  const r = await exec("sh", ["-c", CONNECT, "sh", rpcInput(requests)], on ? { on } : undefined);
+  return parseReplies(r.stdout);
+}
 async function rpc(requests) {
   if (checking()) return parseReplies(""); // herdr-app check: never read or write the cores' documents
-  const r = await exec("sh", ["-c", 'H=$(command -v hc || echo "$HOME/.local/bin/hc"); printf "%s" "$1" | "$H" connect', "sh", rpcInput(requests)]);
-  return parseReplies(r.stdout);
+  if (!nativeWindows()) return connect(requests);
+  const byMachine = new Map();
+  for (const r of requests) {
+    const { on, ...params } = r.params ?? {};
+    const m = on ?? "";
+    if (!byMachine.has(m)) byMachine.set(m, []);
+    byMachine.get(m).push({ ...r, params });
+  }
+  const out = new Map();
+  await Promise.all([...byMachine].map(async ([m, list]) => {
+    try { for (const [id, reply] of await connect(list, m || null)) out.set(id, reply); } catch {}
+  }));
+  return out;
 }
 
 // Each machine's document: [{ result: { value, version } } | { error } | undefined], in order.
