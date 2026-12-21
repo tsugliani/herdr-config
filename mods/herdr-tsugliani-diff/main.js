@@ -1,6 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea } from "gpui-base";
-import { spaces, panes, focused, props, exec, theme, settings, nextCommand, shared, setShared, run, agents, openOverlay, closeOverlay, notify, appHome, writeTextFile, readTextFile } from "herdr";
+import { spaces, panes, focused, props, theme, settings, nextCommand, shared, setShared, run, agents, openOverlay, closeOverlay, notify, appHome, writeTextFile, readTextFile } from "herdr";
+import { exec, shPath, nativeWindows, isWindows, POWERSHELL, psQuote } from "./platform.js";
 import { MAX_ROWS, parse, pairRows, TABS, CLOSE_AFTER_MS, idleVerdict, registered } from "./diff.js";
 
 // A diff as a tab: `git diff <base>...HEAD` by default, inline or side by side.
@@ -26,26 +27,39 @@ const HC = 'for v in $(env | sed -n "s/^\\(HC_[A-Za-z0-9_]*\\)=.*/\\1/p"); do un
 const SEND = 'f="$2"; m=$(cat "$f"); rm -f "$f"; set -- "$1" "$m"; ' + HC.replace('exec "$H" "$@"', 'exec "$H" send "$@"');
 async function hcSend(to, text) {
   const file = `${appHome()}/data/${MOD}/send-${tmpId()}.txt`;
-  await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
+  await dataDir();
   await writeTextFile(file, text, null);
-  return exec("sh", ["-c", SEND, "sh", to, file], { timeout: 120000 });
+  return exec("sh", ["-c", SEND, "sh", to, shPath(file)], { timeout: 120000 });
 }
+// This mod's folder under data/ (Herdr makes it too; mkdir through sh, as Windows has no mkdir.exe).
+const dataDir = () => exec("sh", ["-c", 'mkdir -p "$1"', "sh", shPath(`${appHome()}/data/${MOD}`)]);
+const removeFile = (file) => exec("sh", ["-c", 'rm -f "$1"', "sh", shPath(file)]);
 const tmpId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 // Through files: a whole diff is too big for a command line, and writeTextFile takes at most
 // 1 MiB, so a long text goes in pieces (250,000 characters are under 1 MiB in UTF-8).
 async function copyText(text) {
   const id = tmpId(), files = [];
-  await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
+  await dataDir();
   for (let at = 0, n = 0; at < text.length || n === 0; at += 250000, n++) {
     const file = `${appHome()}/data/${MOD}/clip-${id}-${String(n).padStart(4, "0")}.txt`;
     await writeTextFile(file, text.slice(at, at + 250000), null);
     files.push(file);
   }
+  if (isWindows()) {
+    // appHome() stays a Windows path in WSL too, so PowerShell reads the pieces as they are.
+    const list = files.map(psQuote).join(", ");
+    const script = `$ErrorActionPreference = 'Stop'; $f = @(${list}); try { Set-Clipboard -Value ((@($f | ForEach-Object { [IO.File]::ReadAllText($_, [Text.Encoding]::UTF8) })) -join '') } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }`;
+    const r = await exec(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script]);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "Set-Clipboard failed");
+    return;
+  }
   const r = await exec("sh", ["-c", 'cat "$@" | pbcopy; s=$?; rm -f "$@"; exit $s', "sh", ...files]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "pbcopy failed");
 }
 // A whole diff longer than this is described, not pasted: hc send types it into the agent's prompt.
-const SEND_MAX = 40000;
+// Natively on Windows, hc.exe gets it on a command line, which holds at most 32,767 characters.
+const SEND_MAX = 40000, SEND_MAX_WINDOWS = 24000;
+const sendMax = () => (nativeWindows() ? SEND_MAX_WINDOWS : SEND_MAX);
 // Agents idle this long are Inactive, as in the agents list.
 const INACTIVE_MS = 2 * 3600000;
 const quote = (a) => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`;
@@ -378,7 +392,7 @@ export default class GitDiff extends View {
       (this.files.length > LIST_MAX ? `\n  … and ${this.files.length - LIST_MAX} more files` : "");
     const head = `The diff of ${this.what()} in ${this.root}${this.on ? ` on ${this.on}` : ""}: ${this.files.length} files, +${add} −${del}.\n` +
       `Command: ${this.cmd}${this.p.working ? " (new untracked files are not in its output)" : ""}\nFiles:\n${list}`;
-    const raw = this.raw.replace(/\s+$/, ""), fits = raw.length <= SEND_MAX;
+    const raw = this.raw.replace(/\s+$/, ""), fits = raw.length <= sendMax();
     const text = fits ? `${head}\n\n\`\`\`diff\n${raw}\n\`\`\``
       : `${head}\n\nThe diff is ${raw.split("\n").length.toLocaleString()} lines, too long to paste here: run the command above to read it.`;
     // Too long to paste: the preview shows the message the agent gets instead.
@@ -414,7 +428,7 @@ export default class GitDiff extends View {
     // The payload goes through a file the dialog reads and removes: a whole diff in the
     // overlay's props jams the dialog.
     const file = `${appHome()}/data/${MOD}/ask-${tmpId()}.json`;
-    await exec("mkdir", ["-p", `${appHome()}/data/${MOD}`]);
+    await dataDir();
     await writeTextFile(file, JSON.stringify({ label: s.label, text: s.text, preview: s.lines.slice(0, 60), whole: Boolean(s.whole), space: this.space() }), null);
     // No height: the dialog is as tall as what it shows, and grows when "All agents" opens.
     openOverlay({ mod: MOD, kind: "dialog", width: 660, props: { ask: file } });
@@ -427,7 +441,7 @@ export default class GitDiff extends View {
     this.note = TextareaState.new({ placeholder: "Your question, or what to fix or review…", rows: 5 });
     cx.spawn(async (cx) => {
       const text = await readTextFile(file).catch(() => null);
-      exec("rm", ["-f", file]).catch(() => {});
+      removeFile(file).catch(() => {});
       this.ask = JSON.parse(text ?? "null");
       if (!this.ask) { notify({ title: "Couldn't open Ask", body: "The selection was lost; try again.", level: "error" }); closeOverlay(props().overlay); return; }
       const here = this.agentList().filter((g) => g.here);

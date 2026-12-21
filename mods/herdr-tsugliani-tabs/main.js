@@ -180,7 +180,10 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    // Herdr's welcome empties this list on its first run and adds the panels picked there.
+    // With none picked, both buttons show anyway: this layout is built around the panel.
+    const picked = shared("workspace.panels");
+    const enabled = Array.isArray(picked) && picked.length ? picked : ["files", "changes"];
     this.syncPanel(space, panel, body, enabled);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;

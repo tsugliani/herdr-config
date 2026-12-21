@@ -325,8 +325,14 @@ Needs Herdr running at least once (it creates `~/.config/herdr-app`).
 
 ```sh
 git clone <this repo> && cd herdr-config
-./herdr.sh install        # copies layouts/, themes/, mods/ and keys.json into Herdr, and switches to herdr-tsugliani-git and Catppuccin Mocha
+./herdr.sh install        # macOS, Linux: copies layouts/, themes/, mods/ and keys.json into Herdr, and switches to herdr-tsugliani-git and Catppuccin Mocha
 ```
+
+```powershell
+.\herdr.ps1 install      # Windows: the same, from PowerShell (see On Windows below)
+```
+
+Both take the same commands: `install [--force]`, `pull`, `status`, `uninstall`.
 
 `ctrl-shift-l` (`cmd-shift-l` on macOS) cycles back to your previous layout.
 `./herdr.sh uninstall` removes everything this repo installed and restores
@@ -335,6 +341,51 @@ Herdr's previous keys. Merging the keys needs `jq`.
 Installing never overwrites a different file of the same name: it stops and
 lists them. `./herdr.sh install --force` replaces them and keeps a copy in
 `~/.config/herdr-app/backups/<time>/`.
+
+### On Windows
+
+Needs:
+
+| What | Why | Install |
+|------|-----|---------|
+| [Git for Windows](https://gitforwindows.org) | `git` for the git mods, `sh` for the mods' scripts and `bash` for the statusLine script | `winget install Git.Git` (or `scoop install git`) |
+| `jq` | the statusLine script (the session bar's Claude usage) | `winget install jqlang.jq` (or `scoop install jq`) |
+
+Install from PowerShell with `.\herdr.ps1 install`. It does what `herdr.sh` does on
+macOS, in PowerShell, so the installer itself needs neither bash nor jq. When Git or jq
+is missing, it offers to install it with winget. Don't run `.\herdr.sh` from
+PowerShell: Windows opens a `.sh` in the app it's associated with (an editor)
+instead of running it. If Windows refuses to run scripts, use
+`powershell -ExecutionPolicy Bypass -File .\herdr.ps1 install`.
+
+Claude Code's statusLine runs the session bar's script through Git's `bash.exe`
+by its full path (a Scoop Git through its `current` link). The default home is
+`~/.config/herdr-app` (`C:\Users\<you>\.config\herdr-app`); if Herdr keeps it
+elsewhere, set `HERDR_APP_HOME`. If `herdr-app` isn't on PATH, the install can't
+switch layout and theme: pick `herdr-tsugliani-git` and `herdr-tsugliani-theme`
+in Settings › Look.
+
+The mods' local scripts are sh. On native Windows (WSL off in Settings ›
+Machines), they run with Git's `sh.exe`. The mods find it next to `git` on PATH,
+or in `C:\Program Files\Git`, so Git's `usr\bin` doesn't need to be on PATH.
+With WSL on, they run in the distro. Copying uses Herdr's clipboard, or
+PowerShell's `Set-Clipboard` for a whole diff. Image sizes come from .NET
+instead of `sips`.
+
+Not on Windows:
+
+- Restarting idle Claude Code sessions onto an update (Agents). It reads and
+  stops processes with `ps`, `pgrep` and `kill`. It stays on under WSL, where
+  those exist.
+- The SSH tunnels for remote `localhost` links (Remote links). Links open as
+  usual, and *Close port tunnels* says there are none.
+- Natively, Ask sends a whole diff only up to 24,000 characters, not 40,000:
+  that's the limit of a Windows command line. Past it, the agent gets the
+  command and the file list, as it does over 40,000 elsewhere.
+- WebP images show at a default size: .NET can't read them.
+
+Under WSL (untested), the session bar shows Claude usage only if Herdr's
+`home()` there is the distro's home, where the statusLine script writes.
 
 Open a diff tab from a shell:
 

@@ -25,7 +25,8 @@
 // github.com/nozikov/herdr-usage-limits (MIT).
 import { View, div, svg } from "gpui-kit";
 import { HoverCard, v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, agents, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines, checking, window, nextCommand } from "herdr";
+import { spaces, panes, focused, agents, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines, checking, window, nextCommand } from "herdr";
+import { exec, shPath, isWindows } from "./platform.js";
 import { modelName, windowLabel, meterView, ago, isStale, speedView, totalSpeed, addSample, sparkline, SPARK_BUCKETS, SPARK_BUCKET_MS } from "./usage.js";
 
 const NAME = "herdr-tsugliani-session-bar";
@@ -148,6 +149,7 @@ export default class SessionBar extends View {
 
   // The SSH tunnels herdr-tsugliani-links opened for remote localhost links.
   async closeTunnels() {
+    if (isWindows()) { notify({ title: "No port tunnels on Windows", body: "herdr-tsugliani-links opens them on macOS and Linux only.", level: "info", timeout: 3000 }); return; }
     const r = await exec("pkill", ["-f", "--", "^ssh -f -N -o ExitOnForwardFailure=yes"]).catch(() => null);
     notify({ title: r?.code === 0 ? "Closed the port tunnels" : "No port tunnels were open", level: "info", timeout: 3000 });
   }
@@ -192,12 +194,12 @@ export default class SessionBar extends View {
   // ── Claude, from claude-statusline.sh ────────────────────────────────────────────────
   watchInfo(cx) {
     cx.spawn(async (cx) => {
-      if (!checking()) try { await exec("mkdir", ["-p", infoDir(), routerDir()]); } catch {}
+      if (!checking()) try { await exec("sh", ["-c", 'mkdir -p "$@"', "sh", shPath(infoDir()), shPath(routerDir())]); } catch {}
       this.readInfo(cx);
       try { for (;;) { await watchFolder(infoDir()); this.readInfo(cx); } } catch {}
     });
     cx.spawn(async (cx) => {
-      if (!checking()) try { await exec("mkdir", ["-p", routerDir()]); } catch {}
+      if (!checking()) try { await exec("sh", ["-c", 'mkdir -p "$1"', "sh", shPath(routerDir())]); } catch {}
       try { for (;;) { await watchFolder(routerDir()); this.readInfo(cx); } } catch {}
     });
     // A remote session's file can't be watched: read it while its pane is focused.

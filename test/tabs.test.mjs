@@ -63,3 +63,11 @@ test("only tabs Herdr named show the command, numbered ones keep their number", 
   assert.equal(busyName("2", "make test"), "2 · make test");
   assert.equal(busyName("tb12", "make test"), "make test");
 });
+
+test("Windows program paths: folders with backslashes and .exe don't hide what runs", () => {
+  assert.equal(isRunning(term("t1", { pid: 200, name: "vim.exe", argv: ["C:\\Program Files\\Git\\usr\\bin\\vim.exe", "a"] })), false);
+  assert.equal(isRunning(term("t1", { pid: 200, name: "cargo.exe", argv: ["C:\\Users\\me\\.cargo\\bin\\cargo.exe", "build"] })), true);
+  assert.equal(commandLabel(term("t1", { pid: 200, name: "cargo.exe", argv: ["C:\\Users\\me\\.cargo\\bin\\cargo.exe", "build"] })), "cargo build");
+  assert.equal(commandLabel(term("t1", { pid: 200, name: "python.exe", argv: ["C:\\Python312\\python.exe", "serve.py"] })), "serve.py");
+  assert.equal(commandLabel(term("t1", { pid: 200, name: "x", argv: [".\\build.cmd"] })), ".\\build.cmd");
+});
