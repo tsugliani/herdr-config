@@ -32,6 +32,20 @@ EXCLUDES=(--exclude '*.d.ts' --exclude 'jsconfig.json' --exclude '.*')
 mods() { for d in "$REPO"/mods/*/; do basename "$d"; done; }
 # Single files, as paths under the home: layouts and themes.
 files() { for f in "$REPO"/layouts/* "$REPO"/themes/*; do [ -f "$f" ] && echo "${f#$REPO/}"; done; }
+# Checks every installed mod: one line when all pass, else each failure with its output
+# (without the reload WARN lines every check prints).
+check_mods() {
+  n=0 failed=0
+  for m in $(mods); do
+    n=$((n + 1))
+    if ! out=$(herdr-app check "$HOME_DIR/mods/$m" 2>&1); then
+      failed=$((failed + 1))
+      echo "check failed: mods/$m"
+      printf '%s\n' "$out" | grep -v -e 'stranded script tasks' -e '^check passed' -e '^[[:space:]]*$' | sed 's/^/  /'
+    fi
+  done
+  if [ "$failed" -gt 0 ]; then echo "$failed of $n mods failed Herdr's check"; else echo "checked $n mods: all pass"; fi
+}
 running() { command -v herdr-app >/dev/null && herdr-app status >/dev/null 2>&1; }
 
 # Items whose installed copy differs from this repo (a name taken by something else, or local edits).
@@ -201,7 +215,7 @@ install() {
   install_statusline
   install_remote_statusline
   if running; then
-    for m in $(mods); do herdr-app check "$HOME_DIR/mods/$m"; done
+    check_mods
     herdr-app do layout.switch --name "$LAYOUT" >/dev/null && echo "switched to the $LAYOUT layout (ctrl-shift-l / cmd-shift-l cycles layouts)"
     herdr-app do app.theme --name "$THEME" >/dev/null && echo "switched to the $THEME theme"
   else
