@@ -422,6 +422,12 @@ export default class SessionBar extends View {
           .child(div().flex_1().min_w(0).truncate().child(r.name))
           .child(div().flex_none().whitespace_nowrap().child(r.tps != null ? `${r.tps} tok/s` : "measuring…")))))
         .child(div().h(1).flex_none().bg(t.border)))
+      .when(!this.total, (el) => el
+        .child(h_flex().id("sb-card-total").gap(8).items_center()
+          .tooltip("Lists every Claude agent while it works; click one to go to it.")
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child("Working now · none")))
+        .when(Boolean(i?.speedView), (e) => e.child(div().text_size(11).text_color(t.dim).child("The bar shows this pane's last reply, dimmed, until an agent works.")))
+        .child(div().h(1).flex_none().bg(t.border)))
       .when(Boolean(spark), (el) => el.child(this.spark(t, spark)).child(div().h(1).flex_none().bg(t.border)))
       .when(limits.length > 0, (el) => el.child(v_flex().gap(6).opacity(stale ? 0.55 : 1).children(limits.map((v) => this.cardRow(t, v)))))
       .when(limits.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("Limits appear after Claude's first reply")))
