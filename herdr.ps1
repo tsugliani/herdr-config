@@ -330,11 +330,42 @@ function Find-HerdrApp {
   if ($c) { return $c.Source }
   return $null
 }
+# Runs herdr-app and waits for it: on Windows it can be a GUI program, which '&' doesn't
+# wait for, so its output would land after the script ends. Returns its exit code and what
+# it wrote, without the reload WARN lines every check prints.
+function Invoke-App([string]$app, [string[]]$argv) {
+  $out = [IO.Path]::GetTempFileName(); $err = [IO.Path]::GetTempFileName()
+  try {
+    $line = ($argv | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $p = Start-Process -FilePath $app -ArgumentList $line -Wait -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $text = [IO.File]::ReadAllText($out) + [IO.File]::ReadAllText($err)
+    $kept = ($text -split "\r?\n") | Where-Object { $_.Trim() -and $_ -notmatch 'stranded script tasks' }
+    return [pscustomobject]@{ Code = $p.ExitCode; Text = ($kept -join "`n") }
+  } catch {
+    return [pscustomobject]@{ Code = 1; Text = "$_" }
+  } finally {
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+  }
+}
 function Get-HerdrStatus([string]$app) {
   if (-not $app) { return $null }
-  $out = & $app status 2>$null | Out-String
-  if ($LASTEXITCODE -ne 0) { return $null }
-  return $out
+  $r = Invoke-App $app @('status')
+  if ($r.Code -ne 0) { return $null }
+  return $r.Text
+}
+# Checks every installed mod: one line when all pass, else each failure with its output.
+function Test-Mods([string]$app) {
+  $mods = @(Get-Mods); $failed = 0
+  foreach ($m in $mods) {
+    $r = Invoke-App $app @('check', (Join-Path $HomeDir "mods\$m"))
+    if ($r.Code -ne 0) {
+      $failed++
+      Write-Host "check failed: mods\$m"
+      ($r.Text -split "`n") | Where-Object { $_ -notmatch '^check passed' } | ForEach-Object { Write-Host "  $_" }
+    }
+  }
+  if ($failed) { Write-Host "$failed of $($mods.Count) mods failed Herdr's check" }
+  else { Write-Host "checked $($mods.Count) mods: all pass" }
 }
 
 # -- Commands -------------------------------------------------------------------------------
@@ -371,11 +402,9 @@ function Invoke-Install([bool]$force) {
   Install-RemoteStatusLine
   $app = Find-HerdrApp
   if (Get-HerdrStatus $app) {
-    foreach ($m in Get-Mods) { & $app check (Join-Path $HomeDir "mods\$m") }
-    & $app do layout.switch --name $Layout | Out-Null
-    if ($LASTEXITCODE -eq 0) { Write-Host "switched to the $Layout layout (ctrl-shift-l cycles layouts)" }
-    & $app do app.theme --name $Theme | Out-Null
-    if ($LASTEXITCODE -eq 0) { Write-Host "switched to the $Theme theme" }
+    Test-Mods $app
+    if ((Invoke-App $app @('do', 'layout.switch', '--name', $Layout)).Code -eq 0) { Write-Host "switched to the $Layout layout (ctrl-shift-l cycles layouts)" }
+    if ((Invoke-App $app @('do', 'app.theme', '--name', $Theme)).Code -eq 0) { Write-Host "switched to the $Theme theme" }
   } else {
     Write-Host "Herdr isn't running (or herdr-app isn't on PATH): pick the $Layout layout and $Theme theme in Settings > Look."
   }
@@ -420,7 +449,7 @@ function Invoke-Status {
 function Invoke-Uninstall {
   $app = Find-HerdrApp
   $st = Get-HerdrStatus $app
-  if ($st -and $st -match "`"layout`":\s*`"$Layout`"") { & $app do layout.switch --name main | Out-Null }
+  if ($st -and $st -match "`"layout`":\s*`"$Layout`"") { [void](Invoke-App $app @('do', 'layout.switch', '--name', 'main')) }
   Uninstall-StatusLine
   Uninstall-RemoteStatusLine
   Uninstall-Keys
