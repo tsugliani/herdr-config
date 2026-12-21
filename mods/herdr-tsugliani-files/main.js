@@ -575,7 +575,7 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
       const picked = !entry.dir && this.open === path;
-      out.push(h_flex().id(`file-${path}`).h(entry.dir ? 28 : 22).flex_none().pl(8 + depth * 16).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 16).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .when(picked, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
         // A folder: open or close it; double-click: make it the top of the tree.
         .on_click((e, cx) => entry.dir ? (e.click_count === 2 ? this.goTo(under(this.root, path), cx) : this.toggle(path, cx)) : this.pick(path, cx))
