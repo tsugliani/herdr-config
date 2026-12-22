@@ -30,7 +30,20 @@ That's it: Herdr switches to the `herdr-tsugliani-git` layout and the Catppuccin
 Mocha theme. `ctrl-shift-l` (`cmd-shift-l` on macOS) cycles back to your
 previous layout.
 
-**Update** later with `git pull`, then `install --force` (see below).
+**Update, or make sure you have exactly this config**, any time:
+
+```sh
+git pull && ./herdr.sh install --force          # macOS / Linux
+```
+
+```powershell
+git pull; .\herdr.ps1 install --force           # Windows
+```
+
+`--force` overwrites whatever differs in Herdr (these mods, layout, theme and
+`keys.json`) with this repo's version, including changes you made there. The
+replaced files are backed up to `~/.config/herdr-app/backups/<time>/` first.
+Without `--force`, `install` stops and lists what differs instead.
 
 ## Commands
 
