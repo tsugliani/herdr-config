@@ -16,7 +16,8 @@
 // at its last reply's speed, Σ when more than one); with none working there is no speed
 // chip, and the card keeps the focused session's last speed. The card draws that total over the last 30 min as a
 // sparkline (30 s bars, kept across reloads) and lists the working agents: click one to
-// go to its pane.
+// go to its pane. Its last button opens the Usage tab (this mod again, with props { usage }):
+// see usage-tab.js.
 // Chips act: changed opens the Changes panel, ↑ ↓ open a push / pull menu. Colors come
 // from theme().
 // From github.com/cybertron288/herdr-mods (session-bar, 34e7c33, MIT: see LICENSE), renamed,
@@ -27,12 +28,13 @@ import { View, div, svg } from "gpui-kit";
 import { HoverCard, v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, agents, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, machines, checking, window, nextCommand } from "herdr";
 import { exec, shPath, isWindows } from "./platform.js";
-import { modelName, windowLabel, meterView, ago, isStale, speedView, totalSpeed, addSample, sparkline, SPARK_BUCKETS, SPARK_BUCKET_MS } from "./usage.js";
+import { modelName, windowLabel, meterView, ago, isStale, speedView, totalSpeed, addSample, sparkline, money, count, SPARK_BUCKETS, SPARK_BUCKET_MS } from "./usage.js";
+import { UsageTab } from "./usage-tab.js";
 
 const NAME = "herdr-tsugliani-session-bar";
 const ICON = (name) => `mods/${NAME}/${name}.svg`;
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
-const BAR_W = 46, CARD_W = 330, CARD_BAR_W = 110;
+const BAR_W = 46, COL_W = 380, CARD_BAR_W = 150;
 const CARD_OPEN_MS = 350, CARD_CLOSE_MS = 300; // passing over the bar doesn't flash the card; the pointer can cross to it
 const infoDir = () => `${home()}/.local/state/herdr-session-bar`;
 // The same folder on another machine, from its home (where exec starts there).
@@ -40,7 +42,7 @@ const REMOTE_INFO = ".local/state/herdr-session-bar";
 const REMOTE_MS = 4000, LIMITS_MS = 30000, TOTAL_MS = 4000;
 // The window is minimized, covered or on another Space (null during herdr-app check).
 const away = () => window()?.visible === false;
-const SPARK_KEY = "speed.history", SPARK_H = 28, SPARK_BAR_W = 4;
+const SPARK_KEY = "speed.history", SPARK_H = 72, SPARK_BAR_W = 4;
 // "zboxdev/t1g" -> { machine: "zboxdev", id: "t1g" }; a terminal here has no machine.
 function splitTerminal(terminal) {
   const at = terminal?.indexOf("/") ?? -1;
@@ -128,6 +130,12 @@ export default class SessionBar extends View {
   init(_props, cx) {
     this.popup = props()?.popup ?? null;
     if (this.popup) return;
+    if (props()?.usage) {
+      this.usageTab = new UsageTab(); this.usageTab.start(cx);
+      // The pane isn't in panes() yet while it is being set up.
+      cx.timer.after(200, () => { for (const p of panes()) if (p.mod === NAME && !p.name) run("pane.rename", { pane: p.pane, name: "Usage" }); });
+      return;
+    }
     this.git = null; this.info = null; this.limits = null; this.width = 1000;
     this.localLimits = null; this.remoteLimits = {};
     try { this.speedHistory = JSON.parse(localStorage.getItem(SPARK_KEY) ?? "[]"); } catch { this.speedHistory = []; }
@@ -257,7 +265,8 @@ export default class SessionBar extends View {
       const { machine, id } = splitTerminal(a.address);
       if (!id) continue;
       if (!byMachine.has(machine)) byMachine.set(machine, []);
-      byMachine.get(machine).push({ id, name: a.tab_name || a.space_name || a.address, address: a.address, pane: a.pane ?? null });
+      // Named by its pane's name, else its space; a tab's name is often just its number.
+      byMachine.get(machine).push({ id, name: a.pane_name || a.space_name || a.tab_name || a.address, address: a.address, pane: a.pane ?? null });
     }
     this.readingTotal = true;
     cx.spawn(async (cx) => {
@@ -266,7 +275,7 @@ export default class SessionBar extends View {
         const entries = [];
         await Promise.all([...byMachine].map(async ([machine, list]) => {
           if (!machine) {
-            for (const a of list) entries.push({ name: a.name, address: a.address, pane: a.pane, speed: (await read(`${infoDir()}/${a.id}.json`))?.speed });
+            for (const a of list) { const f = await read(`${infoDir()}/${a.id}.json`); entries.push({ name: a.name, address: a.address, pane: a.pane, speed: f?.speed, cost: f?.cost, tokens: f?.tokens }); }
             return;
           }
           // One line per file: its id, a tab, its JSON (written on one line), or nothing.
@@ -277,7 +286,7 @@ export default class SessionBar extends View {
             if (tab < 0) continue;
             try { got.set(line.slice(0, tab).split("/").pop(), JSON.parse(line.slice(tab + 1))); } catch {}
           }
-          for (const a of list) entries.push({ name: `${a.name} · ${machine}`, address: a.address, pane: a.pane, speed: got.get(a.id)?.speed });
+          for (const a of list) { const f = got.get(a.id); entries.push({ name: `${machine} - ${a.name}`, address: a.address, pane: a.pane, speed: f?.speed, cost: f?.cost, tokens: f?.tokens }); }
         }));
         this.total = totalSpeed(entries);
         this.sample(this.total?.tps ?? 0);
@@ -294,22 +303,30 @@ export default class SessionBar extends View {
     if (this.speedHistory[this.speedHistory.length - 1].at !== before) localStorage.setItem(SPARK_KEY, JSON.stringify(this.speedHistory));
   }
 
-  // The chip's total over the last 30 min, one bar per 30 s; hover a bar for its value.
+  // The chip's total over the last 30 min, one bar per 30 s, on a peak / half / 0 grid;
+  // hover a bar for its value.
   spark(t, s) {
     const bars = s.values.map((v, k) => {
       const mins = Math.round(((SPARK_BUCKETS - 1 - k) * SPARK_BUCKET_MS) / 60000);
       const h = v == null ? 0 : v > 0 ? Math.max(2, Math.round((SPARK_H * v) / s.peak)) : 1;
       return div().id(`sb-spark-${k}`).w(SPARK_BAR_W).h(SPARK_H).flex_none().flex().flex_col().justify_end()
         .when(v != null, (el) => el.tooltip(`${mins ? `${mins} min ago` : "now"}: ${v} tok/s`))
-        .child(div().w_full().h(h).rounded(1).bg(v > 0 ? t.accent : t.border).opacity(k === SPARK_BUCKETS - 1 ? 1 : 0.8));
+        .child(div().w_full().h(h).rounded(1).bg(v > 0 ? t.accent : t.border).opacity(k === SPARK_BUCKETS - 1 ? 1 : 0.75));
     });
-    return v_flex().gap(4)
+    const grid = (top) => div().absolute().left(0).right(0).top(top).h(1).bg(t.border).opacity(0.6);
+    const axis = (top, text) => div().absolute().right(0).top(top - 6).text_size(10).text_color(t.dim).child(text);
+    return v_flex().gap(6)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child("Last 30 min"))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child("Speed"))
         .child(div().flex_none().whitespace_nowrap().text_size(11).text_color(t.dim).child(`peak ${s.peak} · avg ${s.avg} tok/s`)))
-      .child(h_flex().id("sb-spark").gap(1).items_end().h(SPARK_H).children(bars))
-      .child(h_flex().text_size(10.5).text_color(t.dim)
-        .child(div().flex_1().child("30 min ago")).child(div().flex_none().child("now")));
+      .child(h_flex().gap(6)
+        .child(div().relative().w(28).h(SPARK_H).flex_none()
+          .child(axis(0, String(s.peak))).child(axis(SPARK_H / 2, String(Math.round(s.peak / 2)))).child(axis(SPARK_H, "0")))
+        .child(div().relative().flex_1().h(SPARK_H)
+          .child(grid(0)).child(grid(SPARK_H / 2)).child(grid(SPARK_H - 1))
+          .child(h_flex().id("sb-spark").absolute().left(0).bottom(0).gap(1).items_end().h(SPARK_H).children(bars))))
+      .child(h_flex().pl(34).text_size(10).text_color(t.dim)
+        .child(div().flex_1().child("30 MIN AGO")).child(h_flex().flex_1().justify_center().child("15 MIN")).child(div().flex_none().child("NOW")));
   }
 
   // Each connected machine's limits.json; one round at a time.
@@ -390,49 +407,88 @@ export default class SessionBar extends View {
       .child(div().w(48).flex_none().text_right().whitespace_nowrap().text_size(11).text_color(t.dim).child(v.left));
   }
 
-  // Everything known, on hover: this session, then the account's limits and their resets.
+  // A label over a big number, as in a totals row.
+  stat(t, label, value) {
+    return v_flex().flex_1().min_w(0).gap(2)
+      .child(div().truncate().text_size(11).text_color(t.dim).child(label))
+      .child(div().truncate().text_size(15).font_semibold().child(value));
+  }
+
+  // Everything known, on hover, laid out as a usage overview: the speed now as the headline
+  // with its trend against the half hour, the working agents, the speed chart, this
+  // session's totals, then the account's limits and their resets.
   card(t, session, limits, router, stale) {
     const i = session, nowMs = Date.now(), at = this.limits?.at ?? i?.at ?? null;
-    const spark = sparkline(this.speedHistory, nowMs);
-    return v_flex().id("sb-card").w(CARD_W).p(12).gap(9).rounded(8).border(1).border_color(t.border).bg(t.popover ?? t.surface).shadow_lg()
+    const spark = sparkline(this.speedHistory, nowMs), total = this.total;
+    const tps = total?.measured ? total.tps : i?.speedView ? Number.parseInt(i.speedView.bar, 10) : null;
+    const trend = tps != null && spark?.avg ? Math.round(((tps - spark.avg) / spark.avg) * 1000) / 10 : null;
+    const cost = (total?.rows ?? []).reduce((n, r) => n + (r.cost ?? 0), 0);
+    const section = (title) => div().font_semibold().child(title);
+    const rule = () => div().h(1).flex_none().bg(t.border);
+    return v_flex().id("sb-card").w(COL_W + 32).p(16).gap(14).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.surface).shadow_lg()
       .text_size(12).text_color(t.foreground)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(10.5).font_semibold().text_color(t.dim).child("CLAUDE CODE"))
+        .child(div().flex_1().text_size(10.5).font_semibold().text_color(t.dim).child("NOW"))
         .when(at != null, (el) => el.child(div().text_size(11).text_color(stale ? t.ansi3 : t.dim).child(`updated ${ago(at, nowMs)}`))))
+      // Headline: the bar's number, big.
+      .child(v_flex().gap(3)
+        .child(h_flex().gap(6).items_end()
+          .child(div().text_size(30).font_bold().child(tps != null ? String(tps) : "—"))
+          .child(div().pb(5).text_size(13).text_color(t.muted).child(total && total.measured > 1 ? "tok/s, all agents" : "tok/s")))
+        .when(trend != null, (el) => el.child(div().text_size(11.5).text_color(trend >= 0 ? t.ansi2 : t.ansi1)
+          .child(`${trend >= 0 ? "↗ +" : "↘ "}${trend}% vs the last 30 min`)))
+        .child(div().text_size(11.5).text_color(t.dim).child([
+          total ? `${total.count} agent${total.count === 1 ? "" : "s"} working` : "no agent working",
+          cost > 0 ? `${money(cost)} across them` : null,
+        ].filter(Boolean).join(" · "))))
+      // The working agents, like a provider list: click one to go to it.
+      .when(Boolean(total), (el) => el.child(v_flex().id("sb-card-total").gap(2).mx(-8)
+        .tooltip("Every Claude agent working right now, each at its last reply's speed. Click one to go to it.")
+        .children(total.rows.map((r, k) => v_flex().id(`sb-card-agent-${k}`).gap(1).px(8).py(4)
+          .rounded(frameRadius()).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click(() => run("pane.focus", r.pane ? { pane: r.pane } : { terminal: r.address }))
+          .child(h_flex().gap(8).items_center()
+            .child(div().size(7).rounded(4).flex_none().bg(r.tps != null ? t.accent : t.dim))
+            .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(r.name))
+            .child(div().flex_none().whitespace_nowrap().font_semibold().child(r.tps != null ? `${r.tps} tok/s` : "measuring…")))
+          .child(div().pl(15).text_size(11).text_color(t.dim).child([
+            r.tps != null && total.tps > 0 && total.measured > 1 ? `${Math.round((r.tps / total.tps) * 100)}% of speed` : null,
+            r.cost != null ? money(r.cost) : null,
+            r.tokens != null ? `${count(r.tokens)} tokens` : null,
+          ].filter(Boolean).join(" · ") || "no reply measured yet"))))))
+      .when(Boolean(spark), (el) => el.child(this.spark(t, spark)))
+      // The focused session, as a totals row.
       .when(Boolean(i), (el) => el
+        .child(rule())
         .child(h_flex().gap(8).items_center().tooltip(i.model ?? "")
           .child(svg(ICON("sparkles")).size(13).flex_none().text_color(t.ansi3))
-          .child(div().font_medium().child(modelName(i.model)))
+          .child(section(modelName(i.model)))
           .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child([i.effort, windowLabel(i.window) && `${windowLabel(i.window)} context`].filter(Boolean).join(" · "))))
         .when(Boolean(router), (e) => e.child(div().text_size(11).text_color(t.dim).child(router.label)))
-        .when(Boolean(i.speedView), (e) => e.child(h_flex().id("sb-card-speed").gap(8).items_center()
-          .tooltip("Estimated per reply: output tokens over the time waiting for it, first token and thinking included. Replies under 100 tokens are left out.")
-          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child("Speed"))
-          .child(div().flex_none().whitespace_nowrap().child(i.speedView.card)))
-          .child(div().text_size(11).text_color(t.dim).child(i.speedView.detail)))
-        .children(i.views.map((v) => this.cardRow(t, v)))
-        .child(div().h(1).flex_none().bg(t.border)))
-      .when(Boolean(this.total), (el) => el
-        .child(h_flex().id("sb-card-total").gap(8).items_center()
-          .tooltip("The bar's speed: every Claude agent working right now, each at its last reply's speed, added up. Click an agent to go to it.")
-          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Working now · ${this.total.count} agent${this.total.count === 1 ? "" : "s"}`))
-          .when(this.total.measured > 0, (e) => e.child(div().flex_none().whitespace_nowrap().child(`${this.total.tps} tok/s`))))
-        .child(v_flex().gap(1).mx(-6).children(this.total.rows.map((r, k) => h_flex().id(`sb-card-agent-${k}`).gap(8).items_center()
-          .px(6).py(2).rounded(frameRadius()).cursor_pointer().hover((s) => s.bg(t.hover))
-          .text_size(11).text_color(t.dim)
-          .on_click(() => run("pane.focus", r.pane ? { pane: r.pane } : { terminal: r.address }))
-          .child(div().flex_1().min_w(0).truncate().child(r.name))
-          .child(div().flex_none().whitespace_nowrap().child(r.tps != null ? `${r.tps} tok/s` : "measuring…")))))
-        .child(div().h(1).flex_none().bg(t.border)))
-      .when(!this.total, (el) => el
-        .child(h_flex().id("sb-card-total").gap(8).items_center()
-          .tooltip("Lists every Claude agent while it works; click one to go to it.")
-          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child("Working now · none")))
-        .child(div().h(1).flex_none().bg(t.border)))
-      .when(Boolean(spark), (el) => el.child(this.spark(t, spark)).child(div().h(1).flex_none().bg(t.border)))
-      .when(limits.length > 0, (el) => el.child(v_flex().gap(6).opacity(stale ? 0.55 : 1).children(limits.map((v) => this.cardRow(t, v)))))
+        .child(h_flex().id("sb-card-speed").gap(12)
+          .tooltip(i.speedView ? `${i.speedView.detail}. Estimated per reply: output tokens over the time waiting for it, first token and thinking included; replies under 100 tokens are left out.` : "Speed appears after a reply of 100+ tokens")
+          .child(this.stat(t, "Session cost", money(i.cost ?? null)))
+          .child(this.stat(t, "Input", count(i.tokens?.in ?? null)))
+          .child(this.stat(t, "Output", count(i.tokens?.out ?? null)))
+          .child(this.stat(t, "Avg speed", i.speed?.avg ? `${i.speed.avg} tok/s` : "—")))
+        .children(i.views.map((v) => this.cardRow(t, v))))
+      .child(rule())
+      .child(section("Limits"))
+      .when(limits.length > 0, (el) => el.child(v_flex().gap(8).opacity(stale ? 0.55 : 1).children(limits.map((v) => this.cardRow(t, v)))))
       .when(limits.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("Limits appear after Claude's first reply")))
-      .child(div().text_size(10.5).text_color(t.dim).child("Bar: used · tick: time passed · from Claude Code's status line"));
+      .child(div().text_size(10.5).text_color(t.dim).child("Bar: used · tick: time passed · from Claude Code's status line"))
+      .child(h_flex().id("sb-open-usage").h(28).px(10).gap(6).items_center().justify_center().rounded(frameRadius())
+        .border(1).border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click(() => this.openUsage())
+        .child(div().font_medium().child("Usage by model, machine and project"))
+        .child(div().text_color(t.dim).child("↗")));
+  }
+
+  // The Usage tab: switches to it when it is open, else opens it.
+  openUsage() {
+    const open = panes().find((p) => p.mod === NAME);
+    if (open) run("tab.select", { id: open.tab });
+    else run("tab.new", { name: "Usage", mod: NAME, props: { usage: true } });
   }
 
   renderPopup() {
@@ -456,6 +512,7 @@ export default class SessionBar extends View {
 
   render(cx) {
     if (this.popup) return this.renderPopup();
+    if (this.usageTab) return this.usageTab.render();
     if (this.missed && !away()) { this.missed = false; this.refresh(cx); this.readInfo(cx); this.readRemoteLimits(cx); }
     const t = theme(), w = where();
     const key = JSON.stringify([w.cwd, w.on]);

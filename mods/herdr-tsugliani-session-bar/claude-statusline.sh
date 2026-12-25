@@ -4,7 +4,8 @@
 # (HC_TERMINAL_ID is set) it writes two files under ~/.local/state/herdr-session-bar/,
 # which the mod watches:
 #   <terminal>.json   this session: model, effort, context window, ctx / 5h / 7d meters,
-#                     and its writing speed (see speed below)
+#                     its writing speed (see speed below), its cost so far in USD and
+#                     its input / output token totals
 #   limits.json       the account's 5h and 7d limits, from whichever session reported last
 # It prints nothing: the bar is the display. On another machine (zboxdev), the bar reads
 # these files there. `./herdr.sh install` points statusLine in ~/.claude/settings.json here,
@@ -61,6 +62,8 @@ if [ -n "$terminal" ] && command -v jq >/dev/null 2>&1; then
         ],
         session_id: $sid,
         speed: ($speed + { avg: (if $speed.out_ms > 0 then ($speed.out * 1000 / $speed.out_ms | round) else null end) }),
+        cost: (.cost.total_cost_usd // null),
+        tokens: { in: (.context_window.total_input_tokens // null), out: (.context_window.total_output_tokens // null) },
         at: (now * 1000 | floor)
       }'
   limits='

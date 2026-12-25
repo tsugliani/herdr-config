@@ -77,7 +77,7 @@ export function speedView(speed) {
   const last = speed?.last;
   if (!last || !(last.tps > 0)) return null;
   const secs = last.ms >= 10000 ? Math.round(last.ms / 1000) : Math.round(last.ms / 100) / 10;
-  const detail = `last reply: ${last.tokens.toLocaleString("en-US")} tokens in ${secs}s`;
+  const detail = `last reply: ${group(last.tokens)} tokens in ${secs}s`;
   return {
     bar: `${last.tps} tok/s`,
     card: speed.avg ? `${last.tps} tok/s · ${speed.avg} avg` : `${last.tps} tok/s`,
@@ -87,13 +87,14 @@ export function speedView(speed) {
 }
 
 // Every working Claude agent's writing speed added up: entries are { name, address, pane,
-// speed } with speed as claude-statusline.sh writes it; each counts its last reply's tok/s.
+// speed, cost, tokens } as claude-statusline.sh writes them; each counts its last reply's tok/s.
 // Every entry is a row (the card lists them, a click focuses one), measured ones first,
 // fastest first; one not measured yet has tps null. Null when there are no entries; `bar`
 // is null while none is measured.
 export function totalSpeed(entries) {
   const rows = (entries ?? []).filter(Boolean)
-    .map((e) => ({ name: e.name, address: e.address ?? null, pane: e.pane ?? null, tps: e.speed?.last?.tps > 0 ? e.speed.last.tps : null }));
+    .map((e) => ({ name: e.name, address: e.address ?? null, pane: e.pane ?? null, tps: e.speed?.last?.tps > 0 ? e.speed.last.tps : null,
+      cost: Number.isFinite(e.cost) ? e.cost : null, tokens: (e.tokens?.in ?? 0) + (e.tokens?.out ?? 0) || null }));
   if (!rows.length) return null;
   const measured = rows.filter((r) => r.tps != null);
   const tps = measured.reduce((n, r) => n + r.tps, 0);
@@ -135,4 +136,125 @@ export function sparkline(history, nowMs) {
   }
   if (!(peak > 0)) return null;
   return { values, peak: Math.round(peak), avg: Math.round(sum / n) };
+}
+
+// 12345 → "12,345" (Herdr's toLocaleString doesn't group digits).
+export const group = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ",");
+// Card numbers: "$1.23", "$1,234", "1.2B", "56.5M", "940k", "312".
+export const money = (n) => (n == null ? "—" : `$${n >= 1000 ? group(n) : n.toFixed(2)}`);
+export function count(n) {
+  if (n == null) return "—";
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}k`;
+  return String(Math.round(n));
+}
+
+// ── The Usage tab's numbers, from Claude Code's transcripts ───────────────────────────
+// Rows are { machine, model, day: "YYYY-MM-DD", hour, project, long, fast, n, in, cw5, cw1,
+// cr, out }: token sums of the n replies that share the rest (HISTORY_SH in usage-tab.js).
+// API list prices in USD per million tokens: input, 5m cache write, 1h cache write, cache
+// read, output (platform.claude.com/docs/en/about-claude/pricing, December 2026).
+// shortcut: US-only inference (1.1x) is priced as standard; add it if someone uses it.
+const PRICES = [
+  [/^(fable|mythos) 5\.2$/, [8, 10, 16, 0.2, 40]],
+  [/^(fable|mythos) 5\.1$/, [10, 12.5, 20, 0.25, 50]],
+  [/^(fable|mythos) 5$/, [10, 12.5, 20, 1, 50]],
+  [/^opus 5\.[56]$/, [4, 5, 8, 0.2, 20]],
+  [/^opus (5|4\.[5-8])$/, [5, 6.25, 10, 0.5, 25]],
+  [/^opus 4(\.1)?$/, [15, 18.75, 30, 1.5, 75]],
+  [/^sonnet 5\.[56]$/, [2, 2.5, 4, 0.1, 10]],
+  [/^sonnet 5$/, [2, 2.5, 4, 0.2, 10]],
+  [/^sonnet 4(\.[56])?$/, [3, 3.75, 6, 0.3, 15]],
+  [/^haiku 5\.5$/, [0.1, 0.125, 0.2, 0.01, 0.5]],
+  [/^haiku 4\.5$/, [1, 1.25, 2, 0.1, 5]],
+];
+
+// "claude-sonnet-4-5-20250929" → "sonnet 4.5"; null for an id that names no family.
+export function modelKey(id) {
+  const m = /(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/i.exec(id ?? "");
+  return m ? `${m[1].toLowerCase()} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : null;
+}
+const priced = new Map(); // by id: thousands of rows share a few models
+export function priceOf(id) {
+  if (!priced.has(id)) priced.set(id, PRICES.find(([re]) => re.test(modelKey(id) ?? ""))?.[1] ?? null);
+  return priced.get(id);
+}
+
+// A row's cost by type and what its cache reads saved; null for a model without a price.
+// Haiku 5.5 costs 5x for prompts over 100k tokens (long), fast mode 2x.
+export function rowCost(r) {
+  const p = priceOf(r.model);
+  if (!p) return null;
+  const f = (r.long && p[0] === 0.1 ? 5 : 1) * (r.fast ? 2 : 1) / 1e6;
+  return { input: r.in * p[0] * f, cacheWrite: (r.cw5 * p[1] + r.cw1 * p[2]) * f, cacheRead: r.cr * p[3] * f, output: r.out * p[4] * f, saved: r.cr * (p[0] - p[3]) * f };
+}
+
+// The last n local dates before `skip` more recent ones, oldest first.
+export function lastDays(n, skip = 0, now = new Date()) {
+  return Array.from({ length: n }, (_, k) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - skip - (n - 1 - k));
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  });
+}
+
+const sums = () => ({ cost: 0, tokens: 0, n: 0, saved: 0 });
+
+// Everything a page or a panel draws: the totals over `days` (and over `before`, the period
+// it is compared with), the same split by row[by], per day, and per weekday and hour.
+export function overview(rows, days, before, by) {
+  const at = new Map(days.map((d, k) => [d, k])), was = new Set(before);
+  const o = { ...sums(), prev: sums(), unpriced: false, days, daily: days.map(() => 0),
+    type: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }, tok: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
+    heat: Array.from({ length: 7 }, () => Array(24).fill(0)) }; // Monday first; replies
+  const groups = new Map();
+  const weekday = days.map((day) => { const [y, m, d] = day.split("-").map(Number); return (new Date(y, m - 1, d).getDay() + 6) % 7; });
+  for (const r of rows) {
+    const k = at.get(r.day);
+    if (k === undefined && !was.has(r.day)) continue;
+    const c = rowCost(r), cost = c ? c.input + c.cacheWrite + c.cacheRead + c.output : 0;
+    const tokens = r.in + r.cw5 + r.cw1 + r.cr + r.out;
+    const add = (s) => { s.cost += cost; s.tokens += tokens; s.n += r.n; s.saved += c?.saved ?? 0; };
+    if (!groups.has(r[by])) groups.set(r[by], { key: r[by], ...sums(), prev: sums(), daily: days.map(() => 0) });
+    const g = groups.get(r[by]);
+    if (k === undefined) { add(o.prev); add(g.prev); continue; }
+    add(o); add(g);
+    o.daily[k] += cost; g.daily[k] += cost;
+    if (!c) o.unpriced = true;
+    for (const x in o.type) o.type[x] += c?.[x] ?? 0;
+    o.tok.input += r.in; o.tok.cacheWrite += r.cw5 + r.cw1; o.tok.cacheRead += r.cr; o.tok.output += r.out;
+    o.heat[weekday[k]][r.hour] += r.n;
+  }
+  o.groups = [...groups.values()].filter((g) => g.n > 0).sort((a, b) => b.cost - a.cost || b.n - a.n);
+  return o;
+}
+
+// The biggest `max` groups, the rest added up as one called "Other" (key null).
+export function fold(groups, max = 7) {
+  if (groups.length <= max + 1) return groups;
+  const other = { key: null, ...sums(), prev: sums(), daily: groups[0].daily.map(() => 0) };
+  for (const g of groups.slice(max)) {
+    for (const k in sums()) { other[k] += g[k]; other.prev[k] += g.prev[k]; }
+    g.daily.forEach((v, k) => { other.daily[k] += v; });
+  }
+  return [...groups.slice(0, max), other];
+}
+
+// An axis from 0 with 3 to 5 round steps that covers `max`.
+export function ticks(max) {
+  if (!(max > 0)) return [0, 1];
+  const raw = max / 4, pow = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * pow).find((s) => s >= raw);
+  return Array.from({ length: Math.ceil(max / step - 1e-9) + 1 }, (_, k) => k * step);
+}
+
+// Slopes for a smooth line through ys (one x apart) that never overshoots a point
+// (Fritsch-Carlson), so a quiet day's curve doesn't dip below zero.
+export function slopes(ys) {
+  const d = ys.slice(1).map((y, k) => y - ys[k]);
+  return ys.map((_, k) => {
+    if (k === 0) return d[0] ?? 0;
+    if (k === ys.length - 1) return d[k - 1];
+    return d[k - 1] * d[k] <= 0 ? 0 : (2 * d[k - 1] * d[k]) / (d[k - 1] + d[k]);
+  });
 }

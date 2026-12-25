@@ -1,7 +1,7 @@
 // node --test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { level, timeLeft, ago, isStale, elapsed, meterView, modelName, windowLabel, STALE_MS, speedView, totalSpeed, addSample, sparkline, SPARK_BUCKET_MS, SPARK_BUCKETS } from "../mods/herdr-tsugliani-session-bar/usage.js";
+import { level, timeLeft, ago, isStale, elapsed, meterView, modelName, windowLabel, STALE_MS, speedView, totalSpeed, money, count, modelKey, priceOf, rowCost, lastDays, overview, fold, ticks, slopes, addSample, sparkline, SPARK_BUCKET_MS, SPARK_BUCKETS } from "../mods/herdr-tsugliani-session-bar/usage.js";
 
 const NOW = 1_800_000_000; // seconds
 const H = 3600, D = 86400;
@@ -89,8 +89,10 @@ test("totalSpeed adds up the working agents' last speeds and lists them all", ()
   assert.deepEqual([none.count, none.measured, none.bar, none.rows.map((r) => r.tps)], [2, 0, null, [null, null]]);
   const one = totalSpeed([{ name: "b", address: "t2", speed: null }, { name: "a", address: "t1", pane: "p1", speed: { last: { tps: 80 } } }]);
   assert.deepEqual([one.tps, one.count, one.measured, one.bar], [80, 2, 1, "80 tok/s"]);
-  assert.deepEqual(one.rows[0], { name: "a", address: "t1", pane: "p1", tps: 80 });
-  assert.deepEqual(one.rows[1], { name: "b", address: "t2", pane: null, tps: null });
+  assert.deepEqual(one.rows[0], { name: "a", address: "t1", pane: "p1", tps: 80, cost: null, tokens: null });
+  assert.deepEqual(one.rows[1], { name: "b", address: "t2", pane: null, tps: null, cost: null, tokens: null });
+  const paid = totalSpeed([{ name: "a", cost: 1.5, tokens: { in: 1000, out: 200 }, speed: null }]).rows[0];
+  assert.deepEqual([paid.cost, paid.tokens], [1.5, 1200]);
   const two = totalSpeed([{ name: "a", speed: { last: { tps: 80 } } }, { name: "b", speed: { last: { tps: 120 } } }]);
   assert.deepEqual([two.tps, two.count, two.bar, two.rows[0].name], [200, 2, "Σ 200 tok/s", "b"]);
 });
@@ -110,4 +112,48 @@ test("the sparkline averages each 30 s bucket over the last 30 min", () => {
   assert.equal(later.some((b) => b.at === T), false);
   assert.equal(sparkline(addSample([], T, 0), T), null);
   assert.equal(sparkline([], T), null);
+});
+
+test("money and count format the card's numbers", () => {
+  assert.deepEqual([money(null), money(53.871)], ["—", "$53.87"]);
+  assert.deepEqual([count(null), count(312), count(9400), count(940000), count(56_500_000)], ["—", "312", "9.4k", "940k", "56.5M"]);
+});
+
+test("a row is priced by its model, long Haiku prompts and fast mode included", () => {
+  assert.equal(modelKey("claude-sonnet-4-5-20250929"), "sonnet 4.5");
+  assert.equal(modelKey("claude-opus-4-20250514"), "opus 4");
+  assert.equal(priceOf("gpt-5"), null);
+  const M = 1e6, row = { in: M, cw5: 0, cw1: M, cr: 10 * M, out: M };
+  const total = (r) => { const c = rowCost({ ...row, ...r }); return Math.round((c.input + c.cacheWrite + c.cacheRead + c.output) * 100) / 100; };
+  assert.equal(total({ model: "claude-opus-5-5" }), 34); // 4 + 8 + 10 x 0.2 + 20
+  assert.equal(total({ model: "claude-opus-5-5", fast: true }), 68);
+  assert.equal(total({ model: "claude-opus-5-5", long: true }), 34);
+  assert.equal(total({ model: "claude-haiku-5-5" }), 0.9);
+  assert.equal(total({ model: "claude-haiku-5-5", long: true }), 4.5);
+  assert.equal(rowCost({ ...row, model: "gpt-5" }), null);
+});
+
+test("overview splits the period by model, day and hour, and compares it with the one before", () => {
+  const now = new Date(2026, 11, 24, 15);
+  const days = lastDays(2, 0, now), before = lastDays(2, 2, now), M = 1e6;
+  assert.deepEqual([days, before], [["2026-12-23", "2026-12-24"], ["2026-12-21", "2026-12-22"]]);
+  const row = (model, day, n, out) => ({ machine: "a", model, day, hour: 9, project: "p", n, in: 0, cw5: 0, cw1: 0, cr: 0, out });
+  const o = overview([
+    row("claude-opus-5-5", "2026-12-24", 3, M), row("claude-haiku-5-5", "2026-12-23", 1, M),
+    row("claude-opus-5-5", "2026-12-22", 2, M / 2), row("claude-opus-5-5", "2026-12-01", 9, M),
+    row("gpt-5", "2026-12-24", 1, M),
+  ], days, before, "model");
+  assert.deepEqual([o.cost, o.n, o.prev.cost, o.prev.n, o.unpriced], [20.5, 5, 10, 2, true]);
+  assert.deepEqual(o.daily, [0.5, 20]);
+  assert.deepEqual(o.groups.map((g) => [g.key, g.cost, g.prev.cost]), [["claude-opus-5-5", 20, 10], ["claude-haiku-5-5", 0.5, 0], ["gpt-5", 0, 0]]);
+  assert.deepEqual([o.heat[3][9], o.heat[2][9]], [4, 1]); // Thursday the 24th, Wednesday the 23rd
+  const f = fold(o.groups, 1);
+  assert.deepEqual(f.map((g) => [g.key, g.cost, g.n]), [["claude-opus-5-5", 20, 3], [null, 0.5, 2]]);
+});
+
+test("the axis has round steps and the curve never overshoots", () => {
+  assert.deepEqual(ticks(14.6), [0, 5, 10, 15]);
+  assert.deepEqual(ticks(100), [0, 25, 50, 75, 100]);
+  assert.deepEqual(ticks(0), [0, 1]);
+  assert.deepEqual(slopes([0, 10, 0, 0]), [10, 0, 0, 0]);
 });
