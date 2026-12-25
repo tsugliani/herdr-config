@@ -11,6 +11,7 @@
 # these files there. `./herdr.sh install` points statusLine in ~/.claude/settings.json here,
 # on this computer and on each connected machine with Claude Code. Needs jq.
 set -u
+umask 077 # the files are readable by this user only
 
 payload=$(cat)
 [ -n "$payload" ] || exit 0

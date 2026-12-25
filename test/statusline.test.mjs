@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,7 @@ test("inside a Herdr terminal it writes the session and the account limits, and 
   assert.equal(l.terminal, "t7");
   assert.deepEqual(l.meters.map((m) => [m.label, m.percent, m.resets_at]), [["5h", 24, NOW + 4 * 3600], ["7d", 41, NOW + 5 * 86400]]);
   assert.deepEqual(readdirSync(dir).sort(), ["limits.json", "t7.json"]); // no temp file left behind
+  for (const f of readdirSync(dir)) assert.equal(statSync(join(dir, f)).mode & 0o077, 0, `${f} is readable by others`);
 });
 
 test("outside Herdr, or with an odd terminal id, it writes nothing", () => {
