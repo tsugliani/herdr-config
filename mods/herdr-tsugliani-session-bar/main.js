@@ -55,7 +55,8 @@ async function readThere(machine, name) {
     return r.code === 0 ? JSON.parse(r.stdout) : null;
   } catch { return null; }
 }
-const validLimits = (l) => (Array.isArray(l?.meters) && Number.isFinite(l?.at) ? l : null);
+// read_at: a machine whose script is older dates idle sessions' old limits as new; ignored.
+const validLimits = (l) => (Array.isArray(l?.meters) && Number.isFinite(l?.read_at) ? { ...l, at: l.read_at } : null);
 // cc-model-router (a Claude Code plugin) writes its switch here, one file per terminal.
 const routerDir = () => `${home()}/.local/state/herdr-model-router`;
 
@@ -235,7 +236,7 @@ export default class SessionBar extends View {
     });
   }
 
-  // limits.json holds the account's limits from whichever session reported last, so they
+  // limits.json holds the account's limits from whichever session got a reply last, so they
   // show whatever pane is focused; <terminal>.json is the focused Claude Code session's own.
   // A pane on another machine reads its own file there; the router is this computer's only.
   readInfo(cx) {

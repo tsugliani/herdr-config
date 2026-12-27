@@ -6,7 +6,7 @@
 #   <terminal>.json   this session: model, effort, context window, ctx / 5h / 7d meters,
 #                     its writing speed (see speed below), its cost so far in USD and
 #                     its input / output token totals
-#   limits.json       the account's 5h and 7d limits, from whichever session reported last
+#   limits.json       the account's 5h and 7d limits, from whichever session got a reply last
 # It prints nothing: the bar is the display. On another machine (zboxdev), the bar reads
 # these files there. `./herdr.sh install` points statusLine in ~/.claude/settings.json here,
 # on this computer and on each connected machine with Claude Code. Needs jq.
@@ -35,6 +35,11 @@ if [ -n "$terminal" ] && command -v jq >/dev/null 2>&1; then
   # the wait is nearly all time to first token) and readings outside 1..1000 tok/s are
   # left out. avg = all counted tokens over all counted time. The first run of a session
   # only sets the baseline.
+  #
+  # limits_at: when the limits were really read. An idle session is run again and again with
+  # the limits of its last reply, so they only count as new when the API wait grew or a
+  # percent rose since the previous run. The previous run is kept in .<terminal>.last, as
+  # herdr-mods' session-bar plugin writes <terminal>.json too.
   session='
     def limit($label): select(.used_percentage != null) | { label: $label, percent: (.used_percentage | round), resets_at };
     (.session_id // null) as $sid
@@ -52,15 +57,19 @@ if [ -n "$terminal" ] && command -v jq >/dev/null 2>&1; then
                   last: { tps: ($r | round), tokens: $tok, ms: $d, at: (now * 1000 | floor) } }
            else $s + { api_ms: $api } end
        else $s end) as $speed
+    | [ (.rate_limits.five_hour | limit("5h")), (.rate_limits.seven_day | limit("7d")) ] as $limits
+    | (if ($prev | type) == "object" and $prev.session_id == $sid and $sid != null then $prev else null end) as $before
+    | ($before != null and (($api != null and $api != $before.speed.api_ms)
+       or any($limits[]; . as $m | .percent > ([$before.meters[]? | select(.label == $m.label) | .percent][0] // -1)))) as $new
     | {
         model: .model.id,
         effort: .effort.level,
         window: .context_window.context_window_size,
         meters: [
           (.context_window.used_percentage | select(. != null) | { label: "ctx", percent: round }),
-          (.rate_limits.five_hour | limit("5h")),
-          (.rate_limits.seven_day | limit("7d"))
+          $limits[]
         ],
+        limits_at: (if $new then (now * 1000 | floor) else ($before.limits_at // 0) end),
         session_id: $sid,
         speed: ($speed + { avg: (if $speed.out_ms > 0 then ($speed.out * 1000 / $speed.out_ms | round) else null end) }),
         cost: (.cost.total_cost_usd // null),
@@ -68,21 +77,21 @@ if [ -n "$terminal" ] && command -v jq >/dev/null 2>&1; then
         at: (now * 1000 | floor)
       }'
   limits='
-    def limit($label): select(.used_percentage != null) | { label: $label, percent: (.used_percentage | round), resets_at };
-    { at: (now * 1000 | floor), terminal: $terminal,
-      meters: [ (.rate_limits.five_hour | limit("5h")), (.rate_limits.seven_day | limit("7d")) ] }
-    | select(.meters | length > 0)'
+    { read_at: .limits_at, terminal: $terminal, meters: [ .meters[] | select(.label != "ctx") ] }
+    | select((.meters | length > 0) and .read_at > ($last.read_at? // 0))'
 
   if [ -n "$dir" ]; then
     tmp="$dir/.$terminal.$$"
-    prev=$(cat "$dir/$terminal.json" 2>/dev/null) || prev=
+    prev=$(cat "$dir/.$terminal.last" 2>/dev/null) || prev=
     printf '%s' "$prev" | jq -e . >/dev/null 2>&1 || prev=null
     if printf '%s\n' "$payload" | jq -c --argjson prev "$prev" "$session" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+      cp "$tmp" "$tmp.last" && mv -f "$tmp.last" "$dir/.$terminal.last"
       mv -f "$tmp" "$dir/$terminal.json"
     else
       rm -f "$tmp"
     fi
-    if printf '%s\n' "$payload" | jq -c --arg terminal "$terminal" "$limits" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    last=$(jq -c . "$dir/limits.json" 2>/dev/null) || last=
+    if jq -c --arg terminal "$terminal" --argjson last "${last:-null}" "$limits" "$dir/.$terminal.last" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
       mv -f "$tmp" "$dir/limits.json"
     else
       rm -f "$tmp"

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ const SCRIPT = fileURLToPath(new URL("../mods/herdr-tsugliani-session-bar/claude
 const skip = spawnSync("jq", ["--version"]).status === 0 ? false : "jq is not installed";
 const NOW = Math.floor(Date.now() / 1000);
 const FULL = {
+  session_id: "s", cost: { total_api_duration_ms: 5000 },
   model: { id: "claude-fable-5-1[1m]", display_name: "Fable" },
   effort: { level: "xhigh" },
   context_window: { context_window_size: 1000000, used_percentage: 41.6 },
@@ -23,10 +24,12 @@ function run(payload, env = {}, home = mkdtempSync(join(tmpdir(), "sb-"))) {
   const r = spawnSync("/bin/sh", [SCRIPT], { input, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, ...env } });
   return { home, r, dir: join(home, ".local/state/herdr-session-bar") };
 }
+// A session's first run comes before any reply, so it has no limits yet.
+const started = (terminal) => run({ session_id: "s", cost: { total_api_duration_ms: 0 } }, { HC_TERMINAL_ID: terminal }).home;
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 
 test("inside a Herdr terminal it writes the session and the account limits, and prints nothing", { skip }, () => {
-  const { r, dir } = run(FULL, { HC_TERMINAL_ID: "t7" });
+  const { r, dir } = run(FULL, { HC_TERMINAL_ID: "t7" }, started("t7"));
   assert.equal(r.status, 0);
   assert.equal(r.stdout, "");
   const s = readJson(join(dir, "t7.json"));
@@ -39,7 +42,7 @@ test("inside a Herdr terminal it writes the session and the account limits, and 
   const l = readJson(join(dir, "limits.json"));
   assert.equal(l.terminal, "t7");
   assert.deepEqual(l.meters.map((m) => [m.label, m.percent, m.resets_at]), [["5h", 24, NOW + 4 * 3600], ["7d", 41, NOW + 5 * 86400]]);
-  assert.deepEqual(readdirSync(dir).sort(), ["limits.json", "t7.json"]); // no temp file left behind
+  assert.deepEqual(readdirSync(dir).sort(), [".t7.last", "limits.json", "t7.json"]); // no temp file left behind
   for (const f of readdirSync(dir)) assert.equal(statSync(join(dir, f)).mode & 0o077, 0, `${f} is readable by others`);
 });
 
@@ -52,7 +55,7 @@ test("outside Herdr, or with an odd terminal id, it writes nothing", () => {
 });
 
 test("without rate limits the session has no limit meters and limits.json keeps the last reading", { skip }, () => {
-  const first = run(FULL, { HC_TERMINAL_ID: "t2" });
+  const first = run(FULL, { HC_TERMINAL_ID: "t2" }, started("t2"));
   const before = readFileSync(join(first.dir, "limits.json"), "utf8");
   const again = run({ model: { id: "claude-fable-5-1" }, context_window: { context_window_size: 200000, used_percentage: null } }, { HC_TERMINAL_ID: "t2" }, first.home);
   assert.equal(again.r.status, 0);
@@ -87,4 +90,22 @@ test("speed: each reply's tokens over the API wait it added; tool calls and repe
   s = step("b", 5000, 300);                             // another session: baseline again
   assert.equal(s.last, null);
   assert.equal(s.out, 0);
+});
+
+test("only a reply, or a percent that rose, makes a new reading of the limits", { skip }, () => {
+  const home = mkdtempSync(join(tmpdir(), "sb-")), dir = join(home, ".local/state/herdr-session-bar");
+  const step = (terminal, api, pct) => {
+    run({ session_id: terminal, cost: { total_api_duration_ms: api }, rate_limits: { seven_day: { used_percentage: pct, resets_at: NOW + 86400 } } }, { HC_TERMINAL_ID: terminal }, home);
+    return existsSync(join(dir, "limits.json")) ? readJson(join(dir, "limits.json")) : null;
+  };
+  assert.equal(step("t1", 1000, 24), null);             // first seen: could be days old
+  step("t2", 1000, 90);
+  const newest = step("t2", 2000, 93);                  // a reply
+  assert.equal(newest.meters[0].percent, 93);
+  assert.ok(Math.abs(newest.read_at - Date.now()) < 10_000);
+  assert.deepEqual(step("t1", 1000, 24), newest);       // idle, run again
+  writeFileSync(join(dir, "t1.json"), JSON.stringify({ meters: [{ label: "7d", percent: 1 }] })); // as the plugin does
+  assert.deepEqual(step("t1", 1000, 24), newest);
+  assert.equal(step("t1", 2000, 3).meters[0].percent, 3); // a reply counts, also when lower (a new week)
+  assert.equal(step("t1", 2000, 5).meters[0].percent, 5); // rose without a reply (/usage)
 });
