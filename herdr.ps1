@@ -246,10 +246,13 @@ function Uninstall-StatusLine {
 $RemoteCommon = @'
 d=$HOME/.local/share/herdr-tsugliani-session-bar; s="$HOME/.claude/settings.json"; me="$d/claude-statusline.sh"
 now() { [ -f "$s" ] && jq -r ".statusLine.command // \"\"" "$s" 2>/dev/null || true; }
+# This config is installed on that machine itself: its own script and setting stay.
+own() { c="$(now)"; case "$c" in */mods/herdr-tsugliani-session-bar/claude-statusline.sh) [ -x "$c" ] ;; *) false ;; esac; }
 '@
 $RemoteInstall = @'
 { command -v claude || [ -x "$HOME/.local/bin/claude" ]; } >/dev/null 2>&1 || { echo no-claude; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo no-jq; exit 0; }
+own && { echo own; exit 0; }
 mkdir -p "$d/backups" && printf %s "$SCRIPT_B64" | base64 -d > "$me.tmp" && chmod +x "$me.tmp" && mv -f "$me.tmp" "$me" || exit 1
 [ "$(now)" = "$me" ] && { echo already; exit 0; }
 [ -f "$s" ] || { mkdir -p "$HOME/.claude"; echo "{}" > "$s"; }
@@ -269,7 +272,7 @@ rm -f "$me" "$d/statusline.prev.json"
 '@
 $RemoteStatus = @'
 { command -v claude || [ -x "$HOME/.local/bin/claude" ]; } >/dev/null 2>&1 || { echo no-claude; exit 0; }
-[ "$(now)" = "$me" ] && echo ours || echo other
+if [ "$(now)" = "$me" ]; then echo ours; elif own; then echo own; else echo other; fi
 '@
 
 function ConvertTo-B64([byte[]]$bytes) { [Convert]::ToBase64String($bytes) }
@@ -306,6 +309,7 @@ function Install-RemoteStatusLine {
     switch -Regex ($r) {
       '^set$' { Write-Host "${m}: Claude Code's statusLine now runs claude-statusline.sh" }
       '^already$' { Write-Host "${m}: Claude Code's statusLine already runs claude-statusline.sh (script updated)" }
+      '^own$' { Write-Host "${m}: has its own install of this config, left alone (update it there)" }
       '^no-claude$' { }
       '^no-jq$' { Write-Host "${m}: jq is missing there: its Claude usage won't show in the session bar" }
       default { Write-Host "${m}: couldn't set Claude Code's statusLine: $r" }
@@ -439,6 +443,7 @@ function Invoke-Status {
     $r = Invoke-Remote $m $RemoteStatus
     switch -Regex ($r) {
       '^ours$' { Write-Host "${m}: Claude Code's statusLine runs claude-statusline.sh" }
+      '^own$' { Write-Host "${m}: Claude Code's statusLine runs its own install's claude-statusline.sh" }
       '^other$' { Write-Host "${m}: Claude Code's statusLine is something else (no usage in the session bar)" }
       '^no-claude$' { }
       default { Write-Host "${m}: couldn't check Claude Code's statusLine" }

@@ -191,8 +191,9 @@ Costs are estimates at Anthropic's API list prices, kept in `usage.js`.
 
 No plugin: Claude Code's own `statusLine` feeds it. `install` points it at the
 mod's `claude-statusline.sh` (needs `jq`), here and on connected machines with
-Claude Code; numbers appear after each session's next reply. `uninstall` puts
-your previous `statusLine` back.
+Claude Code; numbers appear after each session's next reply. A machine with its own
+install of this config is left alone: update it there. `uninstall` puts your previous
+`statusLine` back.
 
 ### Remote localhost links
 

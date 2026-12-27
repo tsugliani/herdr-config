@@ -114,11 +114,14 @@ install_statusline() {
 HC="$(command -v hc || echo "$HOME/.local/bin/hc")"
 REMOTE_DIR='$HOME/.local/share/herdr-tsugliani-session-bar'
 REMOTE_COMMON='d='"$REMOTE_DIR"'; s="$HOME/.claude/settings.json"; me="$d/claude-statusline.sh"
-now() { [ -f "$s" ] && jq -r ".statusLine.command // \"\"" "$s" 2>/dev/null || true; }'
+now() { [ -f "$s" ] && jq -r ".statusLine.command // \"\"" "$s" 2>/dev/null || true; }
+# This config is installed on that machine itself: its own script and setting stay.
+own() { c="$(now)"; case "$c" in */mods/herdr-tsugliani-session-bar/claude-statusline.sh) [ -x "$c" ] ;; *) false ;; esac; }'
 # stdin: the script. Prints what it did, one word.
 REMOTE_INSTALL="$REMOTE_COMMON"'
 { command -v claude || [ -x "$HOME/.local/bin/claude" ]; } >/dev/null 2>&1 || { echo no-claude; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo no-jq; exit 0; }
+own && { echo own; exit 0; }
 mkdir -p "$d/backups" && cat > "$me.tmp" && chmod +x "$me.tmp" && mv -f "$me.tmp" "$me" || exit 1
 [ "$(now)" = "$me" ] && { echo already; exit 0; }
 [ -f "$s" ] || { mkdir -p "$HOME/.claude"; echo "{}" > "$s"; }
@@ -136,7 +139,7 @@ fi
 rm -f "$me" "$d/statusline.prev.json"'
 REMOTE_STATUS="$REMOTE_COMMON"'
 { command -v claude || [ -x "$HOME/.local/bin/claude" ]; } >/dev/null 2>&1 || { echo no-claude; exit 0; }
-[ "$(now)" = "$me" ] && echo ours || echo other'
+if [ "$(now)" = "$me" ]; then echo ours; elif own; then echo own; else echo other; fi'
 
 remote_machines() {
   [ -x "$HC" ] && command -v jq >/dev/null || return 0
@@ -154,6 +157,7 @@ install_remote_statusline() {
     case "$r" in
       set) echo "$m: Claude Code's statusLine now runs claude-statusline.sh" ;;
       already) echo "$m: Claude Code's statusLine already runs claude-statusline.sh (script updated)" ;;
+      own) echo "$m: has its own install of this config, left alone (update it there)" ;;
       no-claude) ;;
       no-jq) echo "$m: jq is missing there: its Claude usage won't show in the session bar" ;;
       *) echo "$m: couldn't set Claude Code's statusLine: $r" ;;
@@ -248,6 +252,7 @@ status() {
     r="$("$HC" exec --on "$m" sh -c "$REMOTE_STATUS" 2>/dev/null)" || r="unknown"
     case "$r" in
       ours) echo "$m: Claude Code's statusLine runs claude-statusline.sh" ;;
+      own) echo "$m: Claude Code's statusLine runs its own install's claude-statusline.sh" ;;
       other) echo "$m: Claude Code's statusLine is something else (no usage in the session bar)" ;;
       no-claude) ;;
       *) echo "$m: couldn't check Claude Code's statusLine" ;;
