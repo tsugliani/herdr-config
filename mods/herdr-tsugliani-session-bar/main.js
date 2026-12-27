@@ -131,14 +131,15 @@ export default class SessionBar extends View {
   init(_props, cx) {
     this.popup = props()?.popup ?? null;
     if (this.popup) return;
+    this.limits = null; this.localLimits = null; this.remoteLimits = {};
     if (props()?.usage) {
-      this.usageTab = new UsageTab(); this.usageTab.start(cx);
+      this.usageTab = new UsageTab(this); this.usageTab.start(cx);
+      this.watchLimits(cx);
       // The pane isn't in panes() yet while it is being set up.
       cx.timer.after(200, () => { for (const p of panes()) if (p.mod === NAME && !p.name) run("pane.rename", { pane: p.pane, name: "Usage" }); });
       return;
     }
-    this.git = null; this.info = null; this.limits = null; this.width = 1000;
-    this.localLimits = null; this.remoteLimits = {};
+    this.git = null; this.info = null; this.width = 1000;
     try { this.speedHistory = JSON.parse(localStorage.getItem(SPARK_KEY) ?? "[]"); } catch { this.speedHistory = []; }
     // While the window is hidden, git, the focused session and the limits wait (render
     // catches up); the total speed keeps being read for the sparkline.
@@ -201,21 +202,26 @@ export default class SessionBar extends View {
   }
 
   // ── Claude, from claude-statusline.sh ────────────────────────────────────────────────
-  watchInfo(cx) {
+  // The limits, for the bar and the Usage tab: this computer's folder and every machine's.
+  watchLimits(cx) {
     cx.spawn(async (cx) => {
       if (!checking()) try { await exec("sh", ["-c", 'mkdir -p "$@"', "sh", shPath(infoDir()), shPath(routerDir())]); } catch {}
       this.readInfo(cx);
       try { for (;;) { await watchFolder(infoDir()); this.readInfo(cx); } } catch {}
     });
+    // This computer's folder again too, in case its watch ended.
+    cx.timer.every(LIMITS_MS, (cx) => { if (away()) { this.missed = true; return; } this.readInfo(cx); this.readRemoteLimits(cx); });
+    this.readRemoteLimits(cx);
+  }
+
+  watchInfo(cx) {
+    this.watchLimits(cx);
     cx.spawn(async (cx) => {
       if (!checking()) try { await exec("sh", ["-c", 'mkdir -p "$1"', "sh", shPath(routerDir())]); } catch {}
       try { for (;;) { await watchFolder(routerDir()); this.readInfo(cx); } } catch {}
     });
     // A remote session's file can't be watched: read it while its pane is focused.
     cx.timer.every(REMOTE_MS, (cx) => { if (away()) return; const w = where(); if (splitTerminal(w.terminal).machine && isClaude(w.pane)) this.readInfo(cx); });
-    // Every machine's limits, and this computer's folder again in case its watch ended.
-    cx.timer.every(LIMITS_MS, (cx) => { if (away()) { this.missed = true; return; } this.readInfo(cx); this.readRemoteLimits(cx); });
-    this.readRemoteLimits(cx);
     // Every working Claude agent's speed, added up for the speed chip.
     cx.timer.every(TOTAL_MS, (cx) => this.readTotal(cx));
     this.readTotal(cx);

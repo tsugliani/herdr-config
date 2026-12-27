@@ -6,7 +6,7 @@ import { div, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, machines, checking, window as shown } from "herdr";
 import { exec } from "./platform.js";
-import { modelName, ago, money, count, group, priceOf, lastDays, overview, fold, ticks, slopes } from "./usage.js";
+import { modelName, meterView, isStale, ago, money, count, group, priceOf, lastDays, overview, fold, ticks, slopes } from "./usage.js";
 
 const READ_MS = 15 * 60000, KEEP_DAYS = 60; // 30 days and the 30 before them
 const ROWS_KEY = "usage.rows", HERE = "this computer";
@@ -46,7 +46,8 @@ const plural = (n, word) => `${group(n)} ${word}${n === 1 ? "" : "s"}`;
 const paint = (path, color) => globalThis.window.paint_path(path, color).absolute().top(0).left(0).size_full();
 
 export class UsageTab {
-  constructor() {
+  constructor(bar) {
+    this.bar = bar; // the session bar's view: its limits, colors and meter
     this.page = "overview"; this.range = 7; this.by = "model"; this.width = 1100;
     this.hover = null; // { id, k }: the chart and day under the pointer
     this.reading = new Set(); this.failed = new Set(); this.version = 0;
@@ -272,6 +273,26 @@ export class UsageTab {
           num(count(o.tok[k])), num(pct(o.tok[k], tokens), 38).text_color(t.dim), num(money(o.type[k]), 70), num(pct(o.type[k], o.cost), 38).text_color(t.dim)]))));
   }
 
+  // The account's limits, as the bar shows them: percent used, against the time that passed.
+  limits(t, W) {
+    const got = this.bar.limits, now = Date.now(), LW = 150, w = W - 42 - LW - 24;
+    if (!got?.meters.length) return null;
+    const resets = (sec) => { const d = new Date(sec * 1000); return `Resets ${DOW[(d.getDay() + 6) % 7]} ${MON[d.getMonth()]} ${d.getDate()} at ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+    return this.card(t, W).gap(20).children(got.meters.map((m) => {
+      const v = meterView(m, now / 1000);
+      return h_flex().gap(24).items_center()
+        .child(v_flex().w(LW).flex_none().gap(2)
+          .child(div().text_size(12).text_color(t.muted).child(`${v.long} limit used`))
+          .child(div().text_size(40).font_bold().text_color(this.bar.numberColor(t, v)).child(v.brief)))
+        .child(v_flex().w(w).flex_none().gap(12)
+          .child(this.bar.track(t, v, w, 12))
+          .child(h_flex().flex_wrap().gap_x(16).gap_y(4).justify_between().text_size(12)
+            .child(div().text_color(t.muted).child(v.hint?.replace("\n", " ") ?? ""))
+            .child(div().text_color(t.foreground).child(v.left ? `${resets(m.resets_at)} · ${v.left} left` : "")))
+          .when(isStale(got.at, now), (el) => el.child(div().text_size(11).text_color(t.dim).child(`Last known ${ago(got.at, now)}; updates with Claude's next reply`))));
+    }));
+  }
+
   // ── pages ────────────────────────────────────────────────────────────────────────────
   // The period in one or two sentences.
   story(o) {
@@ -353,6 +374,7 @@ export class UsageTab {
                 .when(!this.reading.size, (el) => el.child(div().id("ut-refresh").flex_none().cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.refresh(cx)).child("Refresh")))))
             .child(this.pick(t, "ut-page", [["overview", "Overview"], ["machine", "Machines"], ["model", "Models"]], this.page, (v) => { this.page = v; }))
             .child(this.pick(t, "ut-range", [[7, "7 days"], [14, "14 days"], [30, "30 days"]], this.range, (v) => { this.range = v; })))
+          .children([this.limits(t, W)].filter(Boolean))
           .child(!some ? this.card(t, W).child(div().text_color(t.muted).child(this.reading.size ? "Reading Claude Code's transcripts…" : `No Claude Code replies in the last ${this.range} days`))
             : this.page === "overview" ? this.overviewPage(t, W) : this.panelsPage(t, W, this.page))
           .child(div().px(4).text_size(11).text_color(t.dim).child(`Costs are estimates at Anthropic's API list prices, not what a subscription bills.${all.unpriced ? " Models without a known price count as $0." : ""}`))));

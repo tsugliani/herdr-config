@@ -184,9 +184,10 @@ now**, the list of working agents with their speeds. Click one to go to it.
 **Reset tok/s history** in the command palette clears the sparkline.
 
 **Usage by model, machine and project**, the card's last button, opens the Usage
-tab: cost, replies, tokens and cache savings over 7, 14 or 30 days, cost per day,
-the hours you use it, and a page per machine and per model. It reads Claude Code's
-transcripts here and on connected machines (needs `jq`) every 15 minutes while open.
+tab: your 5-hour and weekly limits, then cost, replies, tokens and cache savings
+over 7, 14 or 30 days, cost per day, the hours you use it, and a page per machine
+and per model. It reads Claude Code's transcripts here and on connected machines
+(needs `jq`) every 15 minutes while open.
 Costs are estimates at Anthropic's API list prices, kept in `usage.js`.
 
 No plugin: Claude Code's own `statusLine` feeds it. `install` points it at the
